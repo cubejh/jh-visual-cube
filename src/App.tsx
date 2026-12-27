@@ -31,6 +31,7 @@ import {
   PUZZLE_DEFINITIONS,
   PUZZLE_GROUPS,
   PUZZLE_ORDER,
+  STANDARD_6_PALETTE,
 } from './data/puzzleDefinitions';
 import {
   applyTurnMoveToFisherPoses,
@@ -43,7 +44,6 @@ import {
   TurnMoveSpec,
 } from './three/puzzleMoves';
 import {
-  ArrowDirection,
   BackdropMode,
   CameraAngles,
   CameraPreset,
@@ -54,6 +54,10 @@ import {
   ToolMode,
   ViewMode,
 } from './types/puzzle';
+
+const STANDARD_6_HEX_SET = new Set(
+  STANDARD_6_PALETTE.map((c) => c.hex.toUpperCase()),
+);
 
 const BACKDROP_CLASSES: Record<BackdropMode, string> = {
   'studio-dark': 'bg-[#121417]',
@@ -142,10 +146,9 @@ export default function App() {
   const [toolMode, setToolMode] = useState<ToolMode>('turn');
   const [dragPaintMode, setDragPaintMode] = useState<boolean>(false);
 
-  // Brush state
+  // Brush & whole-puzzle opacity state
   const [brushColor, setBrushColor] = useState<string>('#FFD500');
-  const [brushOpacity, setBrushOpacity] = useState<number>(1);
-  const [arrowBrush, setArrowBrush] = useState<ArrowDirection | 'rotate' | null>('rotate');
+  const [puzzleOpacity, setPuzzleOpacity] = useState<number>(1);
   const [customColors, setCustomColors] = useState<string[]>([
     '#EC4899',
     '#06B6D4',
@@ -280,10 +283,6 @@ export default function App() {
 
       if (isSecondaryAction || toolMode === 'eyedropper') {
         setBrushColor(clicked.color);
-        setBrushOpacity(clicked.opacity);
-        if (definition.hasArrows && clicked.arrow !== undefined) {
-          setArrowBrush(clicked.arrow);
-        }
         setToolMode('paint');
         showToast(
           isZh
@@ -293,29 +292,15 @@ export default function App() {
         return;
       }
 
-      if (definition.hasArrows && toolMode === 'paint' && arrowBrush === 'rotate') {
-        const nextDir: ArrowDirection =
-          clicked.arrow !== undefined && clicked.arrow !== null
-            ? (((clicked.arrow + 1) % 4) as ArrowDirection)
-            : 0;
-        const next = current.map((st, idx) =>
-          idx === stickerIndex ? { ...st, arrow: nextDir } : st,
-        );
-        commitStickers(puzzleType, next);
-        return;
-      }
-
       const nextColor =
         toolMode === 'eraser' ? GRAY_MASK_COLOR.hex : brushColor;
-      const nextOpacity = toolMode === 'eraser' ? 0 : brushOpacity;
-      const nextArrow =
-        definition.hasArrows
-          ? toolMode === 'eraser'
-            ? null
-            : arrowBrush === 'rotate'
-              ? (clicked.arrow ?? 0)
-              : arrowBrush
-          : undefined;
+      const nextOpacity = toolMode === 'eraser' ? 0 : 1;
+      const isStandard6Color = STANDARD_6_HEX_SET.has(nextColor.toUpperCase());
+      const nextArrow = definition.hasArrows
+        ? toolMode === 'eraser' || !isStandard6Color
+          ? null
+          : (clicked.arrow ?? null)
+        : undefined;
 
       if (
         clicked.color.toUpperCase() === nextColor.toUpperCase() &&
@@ -342,8 +327,6 @@ export default function App() {
       definition.hasArrows,
       toolMode,
       brushColor,
-      brushOpacity,
-      arrowBrush,
       commitStickers,
       showToast,
       isZh,
@@ -518,18 +501,10 @@ export default function App() {
     const normalized = hex.toUpperCase();
     setBrushColor(normalized);
     enterMode('paint');
-    if (brushOpacity <= 0.01) setBrushOpacity(1);
     setCustomColors((prev) => {
       if (prev.includes(normalized)) return prev;
       return [normalized, ...prev].slice(0, 4);
     });
-  };
-
-  const handleApplyGlobalOpacity = () => {
-    const next = activeStickers.map((s) => ({ ...s, opacity: brushOpacity }));
-    commitStickers(puzzleType, next);
-    const pct = Math.round(brushOpacity * 100);
-    showToast(isZh ? `已套用整體透明度 ${pct}%` : `Opacity set to ${pct}%`);
   };
 
   const handleExportPng = async () => {
@@ -585,7 +560,7 @@ export default function App() {
   }, [handleUndo, toggleSidebar, enterMode, toolMode]);
 
   const canUndo = undoStacks[puzzleType].length > 0;
-  const opacityPct = Math.round(brushOpacity * 100);
+  const opacityPct = Math.round(puzzleOpacity * 100);
   const turnGroups = useMemo(
     () => getQuickTurnGroups(puzzleType),
     [puzzleType],
@@ -1219,7 +1194,6 @@ export default function App() {
                           onClick={() => {
                             setBrushColor(c.hex);
                             enterMode('paint');
-                            if (brushOpacity <= 0.01) setBrushOpacity(1);
                           }}
                           title={colorTitle}
                           aria-label={colorTitle}
@@ -1247,7 +1221,6 @@ export default function App() {
                           onClick={() => {
                             setBrushColor(hex);
                             enterMode('paint');
-                            if (brushOpacity <= 0.01) setBrushOpacity(1);
                           }}
                           className={`w-6 h-6 rounded border transition-transform cursor-pointer ${
                             selected
@@ -1272,77 +1245,37 @@ export default function App() {
                     </label>
                   </div>
 
-                  {/* Opacity */}
-                  <div className="p-2.5 rounded-lg bg-[#111317] border border-white/10 space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-neutral-400">
-                        {isZh ? '透明度' : 'Opacity'}
-                      </span>
-                      <span className="font-mono text-neutral-200 tabular-nums">
-                        {opacityPct}%
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        step={5}
-                        value={opacityPct}
-                        onChange={(e) => {
-                          setBrushOpacity(Number(e.target.value) / 100);
-                          if (toolMode === 'eraser') enterMode('paint');
-                        }}
-                        className="flex-1 accent-neutral-200 cursor-pointer"
-                        aria-label={isZh ? '透明度' : 'Opacity'}
-                      />
-                      <button
-                        type="button"
-                        onClick={handleApplyGlobalOpacity}
-                        className="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-[11px] text-neutral-200 whitespace-nowrap transition-colors cursor-pointer"
-                      >
-                        {isZh ? '套用全部' : 'Apply All'}
-                      </button>
-                    </div>
-                  </div>
-
                   {definition.hasArrows && (
-                    <div className="p-2.5 rounded-lg bg-[#111317] border border-white/10 space-y-1.5">
-                      <span className="text-xs text-neutral-400 block">
-                        {isZh ? '箭頭方向' : 'Arrow Direction'}
-                      </span>
-                      <div className="flex flex-wrap gap-1">
-                        {(
-                          [
-                            ['rotate', isZh ? '旋轉 90°' : 'Rotate 90°'],
-                            [0, '↑'],
-                            [1, '→'],
-                            [2, '↓'],
-                            [3, '←'],
-                            [null, isZh ? '無' : 'None'],
-                          ] as [ArrowDirection | 'rotate' | null, string][]
-                        ).map(([dir, label]) => (
-                          <button
-                            key={String(dir)}
-                            type="button"
-                            onClick={() => {
-                              setArrowBrush(dir);
-                              enterMode('paint');
-                            }}
-                            className={`px-2 py-1 rounded text-xs border transition-colors cursor-pointer ${
-                              arrowBrush === dir
-                                ? 'bg-white/15 border-white/30 text-white'
-                                : 'bg-[#16191e] border-white/10 text-neutral-300 hover:text-white'
-                            }`}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                    <p className="text-[11px] text-neutral-400 leading-relaxed">
+                      {isZh
+                        ? '箭頭方塊：套用六種標準色會保留原本箭頭；使用其他顏色則會一併清除箭頭。'
+                        : 'Arrow Cube: standard 6 colors keep arrows; any other color clears the arrow.'}
+                    </p>
                   )}
                 </div>
               )}
+            </div>
+
+            {/* Whole-Puzzle Opacity (always accessible for see-through inspection) */}
+            <div className="px-3 py-2 bg-[#14171c] border-t border-white/10 space-y-1 shrink-0">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-neutral-400">
+                  {isZh ? '整體透明度' : 'Puzzle Opacity'}
+                </span>
+                <span className="font-mono text-neutral-200 tabular-nums">
+                  {opacityPct}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={opacityPct}
+                onChange={(e) => setPuzzleOpacity(Number(e.target.value) / 100)}
+                className="w-full accent-neutral-200 cursor-pointer"
+                aria-label={isZh ? '整體透明度' : 'Puzzle Opacity'}
+              />
             </div>
 
             {/* Sidebar Footer */}
@@ -1406,6 +1339,7 @@ export default function App() {
               stickers={activeStickers}
               onStickerClick={handleStickerClick}
               lang={lang}
+              puzzleOpacity={puzzleOpacity}
             />
           ) : (
             <PuzzleViewport3D
@@ -1416,6 +1350,7 @@ export default function App() {
               toolMode={toolMode}
               dragPaintMode={dragPaintMode}
               lightingEnabled={lightingEnabled}
+              puzzleOpacity={puzzleOpacity}
               onStickerClick={handleStickerClick}
               onTurnCommit={handleTurnCommit}
               onCameraAnglesChange={setCameraAngles}
@@ -1466,6 +1401,7 @@ export default function App() {
                         puzzleType={puzzleType}
                         stickers={activeStickers}
                         onStickerClick={handleStickerClick}
+                        puzzleOpacity={puzzleOpacity}
                       />
                     ) : (
                       <p className="text-xs text-neutral-400">

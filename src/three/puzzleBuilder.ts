@@ -216,16 +216,20 @@ function createStickerMaterial(state: StickerState): THREE.MeshPhysicalMaterial 
 export function applyStickerStateToMesh(
   mesh: THREE.Mesh,
   state: StickerState,
+  puzzleOpacity = 1,
 ): void {
   const mat = mesh.material as THREE.MeshPhysicalMaterial | THREE.MeshBasicMaterial;
   const hasArrow = state.arrow !== undefined && state.arrow !== null;
   const nextMap = hasArrow ? getArrowCanvasTexture(state.color, state.arrow!) : null;
 
-  const isHidden = state.opacity <= 0.005;
-  const isTransparent = state.opacity < 0.999;
+  mesh.userData.baseOpacity = state.opacity;
+  const effectiveOpacity = Math.max(0, Math.min(1, state.opacity * puzzleOpacity));
+  const isHidden = effectiveOpacity <= 0.005;
+  const isTransparent = effectiveOpacity < 0.999;
 
   mesh.visible = true;
-  mesh.castShadow = state.opacity > 0.35;
+  mesh.castShadow = effectiveOpacity > 0.35;
+  mesh.renderOrder = 1;
 
   const syncMat = (m: THREE.MeshPhysicalMaterial | THREE.MeshBasicMaterial) => {
     const mapChanged = Boolean(m.map) !== Boolean(nextMap);
@@ -240,7 +244,7 @@ export function applyStickerStateToMesh(
       m.colorWrite = !isHidden;
       m.needsUpdate = true;
     }
-    m.opacity = isHidden ? 0 : state.opacity;
+    m.opacity = isHidden ? 0 : effectiveOpacity;
     m.depthWrite = !isTransparent;
   };
 
@@ -249,6 +253,47 @@ export function applyStickerStateToMesh(
   const flatPair = mat.userData?.flatPair as THREE.MeshBasicMaterial | undefined;
   if (litPair) syncMat(litPair);
   if (flatPair) syncMat(flatPair);
+}
+
+export function applyPuzzleOpacityToBuiltPuzzle(
+  built: BuiltPuzzle,
+  puzzleOpacity: number,
+): void {
+  const clamped = Math.max(0, Math.min(1, puzzleOpacity));
+  built.group.userData.puzzleOpacity = clamped;
+
+  built.group.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const isSticker = obj.userData.stickerIndex !== undefined;
+    const baseOpacity =
+      typeof obj.userData.baseOpacity === 'number' ? obj.userData.baseOpacity : 1;
+    const effectiveOpacity = Math.max(0, Math.min(1, baseOpacity * clamped));
+    const isHidden = effectiveOpacity <= 0.005;
+    const isTransparent = effectiveOpacity < 0.999;
+
+    obj.castShadow = effectiveOpacity > 0.35;
+    obj.renderOrder = isSticker ? 1 : 0;
+
+    const syncMat = (m: THREE.Material) => {
+      const mat = m as THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial | THREE.MeshBasicMaterial;
+      if (mat.transparent !== isTransparent || mat.colorWrite !== !isHidden) {
+        mat.transparent = isTransparent;
+        mat.colorWrite = !isHidden;
+        mat.needsUpdate = true;
+      }
+      mat.opacity = isHidden ? 0 : effectiveOpacity;
+      mat.depthWrite = !isTransparent;
+    };
+
+    const currentMat = obj.material as THREE.Material;
+    syncMat(currentMat);
+    const litPair = currentMat.userData?.litPair as THREE.Material | undefined;
+    const flatPair = currentMat.userData?.flatPair as THREE.Material | undefined;
+    const storedLit = obj.userData.litMaterial as THREE.Material | undefined;
+    if (litPair && litPair !== currentMat) syncMat(litPair);
+    if (flatPair && flatPair !== currentMat) syncMat(flatPair);
+    if (storedLit && storedLit !== currentMat && storedLit !== litPair) syncMat(storedLit);
+  });
 }
 
 export function applyLightingModeToBuiltPuzzle(
@@ -299,6 +344,12 @@ export function applyLightingModeToBuiltPuzzle(
       obj.material = flatMat;
     }
   });
+
+  const savedOpacity =
+    typeof built.group.userData.puzzleOpacity === 'number'
+      ? built.group.userData.puzzleOpacity
+      : 1;
+  applyPuzzleOpacityToBuiltPuzzle(built, savedOpacity);
 }
 
 function makeBasisMatrix(right: THREE.Vector3, up: THREE.Vector3, normal: THREE.Vector3): THREE.Matrix4 {

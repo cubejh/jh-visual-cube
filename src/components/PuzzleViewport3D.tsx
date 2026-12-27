@@ -10,6 +10,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   applyLightingModeToBuiltPuzzle,
+  applyPuzzleOpacityToBuiltPuzzle,
   applyStickerStateToMesh,
   buildPuzzleModel,
   BuiltPuzzle,
@@ -48,6 +49,7 @@ interface PuzzleViewport3DProps {
   toolMode: ToolMode;
   dragPaintMode: boolean;
   lightingEnabled?: boolean;
+  puzzleOpacity?: number;
   onStickerClick: (stickerIndex: number, isSecondaryAction?: boolean) => void;
   onTurnCommit: (move: TurnMoveSpec) => void;
   onHoverSticker?: (info: { index: number; faceId: string } | null) => void;
@@ -104,6 +106,7 @@ export const PuzzleViewport3D = forwardRef<
     toolMode,
     dragPaintMode,
     lightingEnabled = false,
+    puzzleOpacity = 1,
     onStickerClick,
     onTurnCommit,
     onHoverSticker,
@@ -120,6 +123,8 @@ export const PuzzleViewport3D = forwardRef<
   const onHoverStickerRef = useRef(onHoverSticker);
   const lightingEnabledRef = useRef(lightingEnabled);
   lightingEnabledRef.current = lightingEnabled;
+  const puzzleOpacityRef = useRef(puzzleOpacity);
+  puzzleOpacityRef.current = puzzleOpacity;
   const onCameraAnglesChangeRef = useRef(onCameraAnglesChange);
   const dragPaintModeRef = useRef(dragPaintMode);
   const stickersRef = useRef(stickers);
@@ -413,7 +418,11 @@ export const PuzzleViewport3D = forwardRef<
           stickersRef.current = nextStickers;
           for (let i = 0; i < built.stickerMeshes.length; i++) {
             if (nextStickers[i]) {
-              applyStickerStateToMesh(built.stickerMeshes[i], nextStickers[i]);
+              applyStickerStateToMesh(
+                built.stickerMeshes[i],
+                nextStickers[i],
+                puzzleOpacityRef.current,
+              );
             }
           }
         }
@@ -1043,6 +1052,7 @@ export const PuzzleViewport3D = forwardRef<
     eng.puzzleRoot.add(built.group);
     eng.builtPuzzle = built;
     applyLightingModeToBuiltPuzzle(built, lightingEnabledRef.current);
+    applyPuzzleOpacityToBuiltPuzzle(built, puzzleOpacityRef.current);
 
     const prevPuzzle = prevPuzzleTypeRef.current;
     prevPuzzleTypeRef.current = puzzleType;
@@ -1067,6 +1077,14 @@ export const PuzzleViewport3D = forwardRef<
     engineRef.current?.syncFisherPoses(fisherPoses);
   }, [fisherPoses, puzzleType]);
 
+  // Update whole-puzzle opacity (see-through body, core, and stickers) in-place
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng?.builtPuzzle) return;
+    applyPuzzleOpacityToBuiltPuzzle(eng.builtPuzzle, puzzleOpacity);
+    eng.requestRender();
+  }, [puzzleOpacity]);
+
   // Update sticker colors & opacity in-place without rebuilding geometry
   useEffect(() => {
     const eng = engineRef.current;
@@ -1076,7 +1094,7 @@ export const PuzzleViewport3D = forwardRef<
     for (let i = 0; i < meshes.length; i++) {
       const st = stickers[i];
       if (st) {
-        applyStickerStateToMesh(meshes[i], st);
+        applyStickerStateToMesh(meshes[i], st, puzzleOpacityRef.current);
       }
     }
     eng.requestRender();

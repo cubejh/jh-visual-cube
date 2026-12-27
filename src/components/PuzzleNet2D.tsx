@@ -24,6 +24,7 @@ interface PuzzleNet2DProps {
   onStickerClick: (index: number, isSecondary?: boolean) => void;
   compact?: boolean;
   lang?: 'zh' | 'en';
+  puzzleOpacity?: number;
 }
 
 interface SvgPolygonItem {
@@ -638,7 +639,14 @@ function buildMegaminxNet(): NetGeometryData {
 
 export const PuzzleNet2D = forwardRef<PuzzleNet2DHandle, PuzzleNet2DProps>(
   function PuzzleNet2D(
-    { puzzleType, stickers, onStickerClick, compact = false, lang = 'zh' },
+    {
+      puzzleType,
+      stickers,
+      onStickerClick,
+      compact = false,
+      lang = 'zh',
+      puzzleOpacity = 1,
+    },
     ref,
   ) {
     const svgRef = useRef<SVGSVGElement | null>(null);
@@ -746,6 +754,7 @@ export const PuzzleNet2D = forwardRef<PuzzleNet2DHandle, PuzzleNet2DProps>(
         <svg
           ref={svgRef}
           viewBox={netData.viewBox}
+          style={{ opacity: puzzleOpacity }}
           className={
             compact
               ? 'max-w-full max-h-full w-auto h-auto select-none'
