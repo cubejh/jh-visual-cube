@@ -57,7 +57,7 @@ interface PuzzleViewport3DProps {
   sq1State?: Sq1State;
   toolMode: ToolMode;
   dragPaintMode: boolean;
-  lightingEnabled?: boolean;
+  lightIntensity?: number;
   puzzleOpacity?: number;
   onStickerClick: (stickerIndex: number, isSecondaryAction?: boolean) => void;
   onTurnCommit: (move: TurnMoveSpec) => void;
@@ -134,7 +134,7 @@ export const PuzzleViewport3D = forwardRef<
     sq1State,
     toolMode,
     dragPaintMode,
-    lightingEnabled = false,
+    lightIntensity = 0,
     puzzleOpacity = 1,
     onStickerClick,
     onTurnCommit,
@@ -154,8 +154,8 @@ export const PuzzleViewport3D = forwardRef<
   const onSq1StateChangeRef = useRef(onSq1StateChange);
   const onSq1SliceBlockedRef = useRef(onSq1SliceBlocked);
   const onHoverStickerRef = useRef(onHoverSticker);
-  const lightingEnabledRef = useRef(lightingEnabled);
-  lightingEnabledRef.current = lightingEnabled;
+  const lightIntensityRef = useRef(lightIntensity);
+  lightIntensityRef.current = lightIntensity;
   const puzzleOpacityRef = useRef(puzzleOpacity);
   puzzleOpacityRef.current = puzzleOpacity;
   const onCameraAnglesChangeRef = useRef(onCameraAnglesChange);
@@ -197,7 +197,7 @@ export const PuzzleViewport3D = forwardRef<
     syncSq1State: (state: Sq1State) => void;
     hoveredMesh: THREE.Mesh | null;
     isSoftwareGl: boolean;
-    applyLighting: (enabled: boolean) => void;
+    applyLighting: (intensity: number) => void;
   } | null>(null);
 
   useImperativeHandle(ref, () => ({
@@ -1499,12 +1499,21 @@ export const PuzzleViewport3D = forwardRef<
     });
     resizeObserver.observe(container);
 
-    const applyLighting = (enabled: boolean) => {
+    const applyLighting = (intensity: number) => {
+      const clamped = Math.max(0, Math.min(2, Number.isFinite(intensity) ? intensity : 0));
+      const enabled = clamped > 0.001;
       hemiLight.visible = enabled;
       keyLight.visible = enabled;
       fillLight.visible = enabled;
       rimLight.visible = enabled;
+      if (enabled) {
+        hemiLight.intensity = 0.85 * clamped;
+        keyLight.intensity = 1.55 * clamped;
+        fillLight.intensity = 0.65 * clamped;
+        rimLight.intensity = 0.95 * clamped;
+      }
       scene.environment = enabled ? envTex : null;
+      scene.environmentIntensity = enabled ? clamped : 0;
       renderer.toneMapping = enabled
         ? THREE.ACESFilmicToneMapping
         : THREE.NoToneMapping;
@@ -1534,7 +1543,7 @@ export const PuzzleViewport3D = forwardRef<
       applyLighting,
     };
 
-    applyLighting(lightingEnabledRef.current);
+    applyLighting(lightIntensityRef.current);
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -1600,7 +1609,7 @@ export const PuzzleViewport3D = forwardRef<
     );
     eng.puzzleRoot.add(built.group);
     eng.builtPuzzle = built;
-    applyLightingModeToBuiltPuzzle(built, lightingEnabledRef.current);
+    applyLightingModeToBuiltPuzzle(built, lightIntensityRef.current > 0.001);
     applyPuzzleOpacityToBuiltPuzzle(built, puzzleOpacityRef.current);
 
     const prevPuzzle = prevPuzzleTypeRef.current;
@@ -1615,10 +1624,10 @@ export const PuzzleViewport3D = forwardRef<
     eng.requestRender();
   }, [puzzleType]);
 
-  // Toggle lighting / flat unlit true-color mode without rebuilding geometry or resetting view
+  // Adjust lighting intensity (0 = flat unlit true-color mode, >0 = scaled studio lighting)
   useEffect(() => {
-    engineRef.current?.applyLighting(lightingEnabled);
-  }, [lightingEnabled]);
+    engineRef.current?.applyLighting(lightIntensity);
+  }, [lightIntensity]);
 
   // Sync external Fisher poses (undo / reset / net scramble)
   useEffect(() => {

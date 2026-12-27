@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
   Code2,
   Compass,
+  Copy,
   Download,
   Eraser,
   LayoutGrid,
@@ -125,7 +127,10 @@ export default function App() {
   const [puzzleType, setPuzzleType] = useState<PuzzleType>('3x3');
   const [viewMode, setViewMode] = useState<ViewMode>('3d');
   const [backdropMode, setBackdropMode] = useState<BackdropMode>('checker-dark');
-  const [lightingEnabled, setLightingEnabled] = useState<boolean>(false);
+  const [lightIntensityPct, setLightIntensityPct] = useState<number>(0);
+  const [lightMenuOpen, setLightMenuOpen] = useState<boolean>(false);
+  const lastNonZeroLightRef = useRef<number>(100);
+  const lightMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [puzzleStickers, setPuzzleStickers] = useState<
     Record<PuzzleType, StickerState[]>
@@ -194,16 +199,51 @@ export default function App() {
   const [presetMenuOpen, setPresetMenuOpen] = useState<boolean>(false);
   const [algInput, setAlgInput] = useState<string>('');
   const [exportRes, setExportRes] = useState<number>(2048);
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
 
   const viewport3DRef = useRef<PuzzleViewport3DHandle | null>(null);
   const net2DRef = useRef<PuzzleNet2DHandle | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const definition = PUZZLE_DEFINITIONS[puzzleType];
   const activeStickers = puzzleStickers[puzzleType];
   const isNetSupported = puzzleType !== 'fisher';
   const sq1CanSlice = useMemo(() => canSliceSq1(sq1State), [sq1State]);
+  const isLightingOn = lightIntensityPct > 0;
   const isColoringMode =
     toolMode === 'paint' || toolMode === 'eyedropper' || toolMode === 'eraser';
+
+  const updateLightIntensity = useCallback((pct: number) => {
+    const clamped = Math.max(0, Math.min(200, Math.round(pct / 5) * 5));
+    setLightIntensityPct(clamped);
+    if (clamped > 0) {
+      lastNonZeroLightRef.current = clamped;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!lightMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (lightMenuRef.current && !lightMenuRef.current.contains(e.target as Node)) {
+        setLightMenuOpen(false);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onEsc);
+    };
+  }, [lightMenuOpen]);
 
   const handleSq1StateChange = useCallback((next: Sq1State) => {
     prevSq1StateRef.current = sq1StateRef.current;
@@ -576,14 +616,72 @@ export default function App() {
     });
   };
 
-  const handleExportPng = async () => {
-    let dataUrl: string | null = null;
-    if (viewMode === 'net') {
-      dataUrl = (await net2DRef.current?.exportPng(exportRes)) ?? null;
-    } else {
-      dataUrl = viewport3DRef.current?.exportPng(exportRes) ?? null;
+  const dataUrlToPngBlob = (dataUrl: string): Blob => {
+    const commaIdx = dataUrl.indexOf(',');
+    const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+    const binary = window.atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
     }
+    return new Blob([bytes], { type: 'image/png' });
+  };
 
+  const captureCurrentPngDataUrl = async (): Promise<string | null> => {
+    if (viewMode === 'net') {
+      return (await net2DRef.current?.exportPng(exportRes)) ?? null;
+    }
+    return viewport3DRef.current?.exportPng(exportRes) ?? null;
+  };
+
+  const setTemporaryCopyStatus = (status: 'copied' | 'error', ms = 1600) => {
+    setCopyStatus(status);
+    if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopyStatus('idle');
+    }, ms);
+  };
+
+  const handleCopyPng = async () => {
+    if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) {
+      setTemporaryCopyStatus('error', 1800);
+      return;
+    }
+    try {
+      if (viewMode === 'net') {
+        const blobPromise = captureCurrentPngDataUrl().then((dataUrl) => {
+          if (!dataUrl) throw new Error('Failed to render PNG');
+          return dataUrlToPngBlob(dataUrl);
+        });
+        try {
+          await navigator.clipboard.write([
+            new ClipboardItem({ 'image/png': blobPromise }),
+          ]);
+        } catch {
+          const blob = await blobPromise;
+          await navigator.clipboard.write([
+            new ClipboardItem({ 'image/png': blob }),
+          ]);
+        }
+      } else {
+        const dataUrl = viewport3DRef.current?.exportPng(exportRes) ?? null;
+        if (!dataUrl) {
+          setTemporaryCopyStatus('error', 1800);
+          return;
+        }
+        const blob = dataUrlToPngBlob(dataUrl);
+        await navigator.clipboard.write([
+          new ClipboardItem({ 'image/png': blob }),
+        ]);
+      }
+      setTemporaryCopyStatus('copied', 1600);
+    } catch {
+      setTemporaryCopyStatus('error', 1800);
+    }
+  };
+
+  const handleExportPng = async () => {
+    const dataUrl = await captureCurrentPngDataUrl();
     if (!dataUrl) return;
 
     const link = document.createElement('a');
@@ -782,33 +880,96 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setLightingEnabled((prev) => !prev)}
-            aria-pressed={lightingEnabled}
-            aria-label={isZh ? '切換光源' : 'Toggle lighting'}
-            title={
-              lightingEnabled
-                ? isZh
-                  ? '取消光源'
-                  : 'Disable lighting'
-                : isZh
-                  ? '開啟光源'
-                  : 'Enable lighting'
-            }
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-              lightingEnabled
-                ? 'bg-white/15 border-white/30 text-white'
-                : 'bg-[#111317] hover:bg-white/10 border-white/15 text-neutral-300'
-            }`}
-          >
-            {lightingEnabled ? (
-              <Lightbulb className="w-3.5 h-3.5" />
-            ) : (
-              <LightbulbOff className="w-3.5 h-3.5" />
+          <div ref={lightMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setLightMenuOpen((o) => !o)}
+              aria-expanded={lightMenuOpen}
+              aria-label={isZh ? '調整光源強弱' : 'Adjust lighting'}
+              title={isZh ? '調整光源強弱' : 'Adjust lighting intensity'}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                isLightingOn || lightMenuOpen
+                  ? 'bg-white/15 border-white/30 text-white'
+                  : 'bg-[#111317] hover:bg-white/10 border-white/15 text-neutral-300'
+              }`}
+            >
+              {isLightingOn ? (
+                <Lightbulb className="w-3.5 h-3.5" />
+              ) : (
+                <LightbulbOff className="w-3.5 h-3.5" />
+              )}
+              <span>{isZh ? '光源' : 'Light'}</span>
+              {isLightingOn && (
+                <span className="font-mono text-[11px] tabular-nums text-neutral-200">
+                  {lightIntensityPct}%
+                </span>
+              )}
+            </button>
+
+            {lightMenuOpen && (
+              <div className="absolute right-0 mt-1.5 w-60 rounded-lg bg-[#16191e] border border-white/15 shadow-2xl p-3 space-y-2.5 z-50">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-neutral-200">
+                    {isZh ? '光源強度' : 'Light Intensity'}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs tabular-nums text-neutral-300">
+                      {isLightingOn
+                        ? `${lightIntensityPct}%`
+                        : isZh
+                          ? '無光源'
+                          : 'Off'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateLightIntensity(
+                          isLightingOn ? 0 : lastNonZeroLightRef.current || 100,
+                        )
+                      }
+                      className="px-2 py-0.5 rounded bg-[#111317] hover:bg-white/10 border border-white/15 text-[11px] text-neutral-200 transition-colors cursor-pointer"
+                    >
+                      {isLightingOn
+                        ? isZh
+                          ? '關閉'
+                          : 'Off'
+                        : isZh
+                          ? '開啟'
+                          : 'On'}
+                    </button>
+                  </div>
+                </div>
+
+                <input
+                  type="range"
+                  min={0}
+                  max={200}
+                  step={5}
+                  value={lightIntensityPct}
+                  onChange={(e) => updateLightIntensity(Number(e.target.value))}
+                  aria-label={isZh ? '光源強度' : 'Light Intensity'}
+                  className="w-full accent-neutral-200 cursor-pointer"
+                />
+
+                <div className="grid grid-cols-5 gap-1">
+                  {[0, 50, 100, 150, 200].map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() => updateLightIntensity(v)}
+                      className={`py-1 rounded font-mono text-[10px] tabular-nums transition-colors cursor-pointer ${
+                        lightIntensityPct === v
+                          ? 'bg-neutral-100 text-neutral-950 font-semibold'
+                          : 'bg-[#111317] hover:bg-white/10 text-neutral-300 border border-white/10'
+                      }`}
+                    >
+                      {v}%
+                    </button>
+                  ))}
+                </div>
+              </div>
             )}
-            {isZh ? '光源' : 'Light'}
-          </button>
+          </div>
 
           <button
             type="button"
@@ -822,11 +983,62 @@ export default function App() {
 
           <button
             type="button"
-            onClick={handleExportPng}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-neutral-100 hover:bg-white text-neutral-950 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            onClick={handleCopyPng}
+            aria-label={isZh ? '複製圖片' : 'Copy image'}
+            title={isZh ? '直接複製透明背景 PNG 到剪貼簿' : 'Copy PNG image to clipboard'}
+            className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              copyStatus === 'copied'
+                ? 'bg-emerald-500 text-white'
+                : copyStatus === 'error'
+                  ? 'bg-rose-500/90 text-white'
+                  : 'bg-neutral-100 hover:bg-white text-neutral-950'
+            }`}
           >
-            <Download className="w-3.5 h-3.5" />
-            {isZh ? '匯出 PNG' : 'Export PNG'}
+            {copyStatus === 'copied' ? (
+              <Check className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <Copy className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="sm:hidden">
+              {copyStatus === 'copied'
+                ? isZh
+                  ? '已複製'
+                  : 'Copied'
+                : copyStatus === 'error'
+                  ? isZh
+                    ? '失敗'
+                    : 'Fail'
+                  : isZh
+                    ? '複製'
+                    : 'Copy'}
+            </span>
+            <span className="hidden sm:inline">
+              {copyStatus === 'copied'
+                ? isZh
+                  ? '已複製'
+                  : 'Copied'
+                : copyStatus === 'error'
+                  ? isZh
+                    ? '無法複製'
+                    : 'Copy failed'
+                  : isZh
+                    ? '複製圖片'
+                    : 'Copy PNG'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportPng}
+            aria-label={isZh ? '匯出 PNG' : 'Export PNG'}
+            title={isZh ? '下載 PNG 檔案' : 'Download PNG file'}
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md bg-[#111317] hover:bg-white/10 border border-white/15 text-neutral-200 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span className="sm:hidden">{isZh ? '下載' : 'Save'}</span>
+            <span className="hidden sm:inline">
+              {isZh ? '匯出 PNG' : 'Export PNG'}
+            </span>
           </button>
         </div>
       </header>
@@ -1345,26 +1557,53 @@ export default function App() {
               )}
             </div>
 
-            {/* Whole-Puzzle Opacity (always accessible for see-through inspection) */}
-            <div className="px-3 py-2 bg-[#14171c] border-t border-white/10 space-y-1 shrink-0">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-neutral-400">
-                  {isZh ? '整體透明度' : 'Puzzle Opacity'}
-                </span>
-                <span className="font-mono text-neutral-200 tabular-nums">
-                  {opacityPct}%
-                </span>
+            {/* Light Intensity & Whole-Puzzle Opacity */}
+            <div className="px-3 py-2 bg-[#14171c] border-t border-white/10 space-y-2 shrink-0">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-neutral-400">
+                    {isZh ? '光源強度' : 'Light Intensity'}
+                  </span>
+                  <span className="font-mono text-neutral-200 tabular-nums">
+                    {isLightingOn
+                      ? `${lightIntensityPct}%`
+                      : isZh
+                        ? '無光源'
+                        : 'Off'}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={200}
+                  step={5}
+                  value={lightIntensityPct}
+                  onChange={(e) => updateLightIntensity(Number(e.target.value))}
+                  className="w-full accent-neutral-200 cursor-pointer"
+                  aria-label={isZh ? '光源強度' : 'Light Intensity'}
+                />
               </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={5}
-                value={opacityPct}
-                onChange={(e) => setPuzzleOpacity(Number(e.target.value) / 100)}
-                className="w-full accent-neutral-200 cursor-pointer"
-                aria-label={isZh ? '整體透明度' : 'Puzzle Opacity'}
-              />
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-neutral-400">
+                    {isZh ? '整體透明度' : 'Puzzle Opacity'}
+                  </span>
+                  <span className="font-mono text-neutral-200 tabular-nums">
+                    {opacityPct}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={opacityPct}
+                  onChange={(e) => setPuzzleOpacity(Number(e.target.value) / 100)}
+                  className="w-full accent-neutral-200 cursor-pointer"
+                  aria-label={isZh ? '整體透明度' : 'Puzzle Opacity'}
+                />
+              </div>
             </div>
 
             {/* Sidebar Footer */}
@@ -1440,7 +1679,7 @@ export default function App() {
               sq1State={puzzleType === 'sq1' ? sq1State : undefined}
               toolMode={toolMode}
               dragPaintMode={dragPaintMode}
-              lightingEnabled={lightingEnabled}
+              lightIntensity={lightIntensityPct / 100}
               puzzleOpacity={puzzleOpacity}
               onStickerClick={handleStickerClick}
               onTurnCommit={handleTurnCommit}
