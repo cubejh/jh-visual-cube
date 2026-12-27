@@ -483,10 +483,7 @@ export default function App() {
 
   const updateAngle = (axis: keyof CameraAngles, value: number) => {
     const num = Number.isFinite(value) ? value : 0;
-    const clamped =
-      axis === 'x'
-        ? Math.max(-89, Math.min(89, Math.round(num)))
-        : Math.max(-180, Math.min(180, Math.round(num)));
+    const clamped = Math.max(-180, Math.min(180, Math.round(num)));
     const next = { ...cameraAngles, [axis]: clamped };
     setCameraAngles(next);
     if (viewMode === 'net') {
@@ -1021,8 +1018,8 @@ export default function App() {
                         {
                           axis: 'x',
                           label: isZh ? 'X 上下' : 'X Pitch',
-                          min: -89,
-                          max: 89,
+                          min: -180,
+                          max: 180,
                         },
                         {
                           axis: 'y',

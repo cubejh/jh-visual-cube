@@ -6,7 +6,6 @@ import React, {
   useState,
 } from 'react';
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   applyLightingModeToBuiltPuzzle,
@@ -101,9 +100,16 @@ function computeCameraFov(aspect: number): number {
 const _targetPos = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const _camUp = new THREE.Vector3();
+const _camFwd = new THREE.Vector3();
 const _dragVec3 = new THREE.Vector3();
 const _relVec3 = new THREE.Vector3();
-const _spherical = new THREE.Spherical();
+const _qYaw = new THREE.Quaternion();
+const _qPitch = new THREE.Quaternion();
+const _qRoll = new THREE.Quaternion();
+const _lookMat = new THREE.Matrix4();
+const _lookUp = new THREE.Vector3();
+const _zeroVec = new THREE.Vector3(0, 0, 0);
+const _readEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
 export const PuzzleViewport3D = forwardRef<
   PuzzleViewport3DHandle,
@@ -159,7 +165,6 @@ export const PuzzleViewport3D = forwardRef<
     renderer: THREE.WebGLRenderer;
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
-    controls: OrbitControls;
     puzzleRoot: THREE.Group;
     builtPuzzle: BuiltPuzzle | null;
     requestRender: () => void;
@@ -337,38 +342,82 @@ export const PuzzleViewport3D = forwardRef<
     const turnPivot = new THREE.Group();
     puzzleRoot.add(turnPivot);
 
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enablePan = false;
-    controls.enableDamping = !isSoftwareGl;
-    controls.dampingFactor = 0.08;
-    controls.rotateSpeed = 0.85;
-    controls.minDistance = 3.4;
-    controls.maxDistance = 12.5;
-    controls.mouseButtons = {
-      LEFT: THREE.MOUSE.ROTATE,
-      MIDDLE: THREE.MOUSE.DOLLY,
-      RIGHT: THREE.MOUSE.ROTATE,
-    };
-    controls.target.set(0, 0, 0);
+    // Unrestricted quaternion arcball camera (zero polar clamp, zero gimbal lock, full XYZ including Z roll)
+    const MIN_DISTANCE = 3.4;
+    const MAX_DISTANCE = 12.5;
+    const ROTATE_SENSITIVITY = 0.0068;
 
-    // Camera transition & roll state
+    const quatFromPosition = (pos: THREE.Vector3, outQuat: THREE.Quaternion) => {
+      const dir = _relVec3.copy(pos);
+      if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
+      else dir.normalize();
+      if (Math.abs(dir.y) > 0.999) {
+        _lookUp.set(0, 0, dir.y > 0 ? -1 : 1);
+      } else {
+        _lookUp.set(0, 1, 0);
+      }
+      _lookMat.lookAt(pos, _zeroVec, _lookUp);
+      outQuat.setFromRotationMatrix(_lookMat).normalize();
+    };
+
+    let camDistance = THREE.MathUtils.clamp(camera.position.length() || 7.2, MIN_DISTANCE, MAX_DISTANCE);
+    const camQuat = new THREE.Quaternion();
+    quatFromPosition(camera.position, camQuat);
+
+    const applyCameraTransform = () => {
+      camera.quaternion.copy(camQuat);
+      camera.position.set(0, 0, camDistance).applyQuaternion(camQuat);
+      camera.up.set(0, 1, 0).applyQuaternion(camQuat);
+      camera.updateMatrixWorld();
+    };
+    applyCameraTransform();
+
+    // Smooth camera preset transition state
     let cameraGoalActive = false;
-    const cameraGoalPos = new THREE.Vector3();
-    let cameraRollDeg = 0;
+    const cameraGoalQuat = new THREE.Quaternion().copy(camQuat);
+    let cameraGoalDistance = camDistance;
+
+    // Smooth inertia angular velocity (radians/sec in camera screen frame)
+    let velYaw = 0;
+    let velPitch = 0;
+    let velRoll = 0;
+    let lastOrbitMoveTime = 0;
+
     let suppressAngleEmit = false;
     const lastEmittedAngles: CameraAngles = { x: 30, y: 42, z: 0 };
     let lastTime = performance.now();
 
+    const applyScreenOrbitDelta = (yawRad: number, pitchRad: number, rollRad = 0) => {
+      if (yawRad !== 0) {
+        _camUp.set(0, 1, 0).applyQuaternion(camQuat);
+        _qYaw.setFromAxisAngle(_camUp, yawRad);
+        camQuat.premultiply(_qYaw);
+      }
+      if (pitchRad !== 0) {
+        _camRight.set(1, 0, 0).applyQuaternion(camQuat);
+        _qPitch.setFromAxisAngle(_camRight, pitchRad);
+        camQuat.premultiply(_qPitch);
+      }
+      if (rollRad !== 0) {
+        _camFwd.set(0, 0, 1).applyQuaternion(camQuat);
+        _qRoll.setFromAxisAngle(_camFwd, rollRad);
+        camQuat.premultiply(_qRoll);
+      }
+      camQuat.normalize();
+      applyCameraTransform();
+    };
+
     const readCameraAngles = (): CameraAngles => {
-      const r = Math.max(0.001, camera.position.length());
-      const x = Math.round(
-        THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(camera.position.y / r, -1, 1))),
-      );
-      const y = Math.round(
-        THREE.MathUtils.radToDeg(Math.atan2(camera.position.x, camera.position.z)),
-      );
-      const z = Math.round(cameraRollDeg);
-      return { x, y, z };
+      _readEuler.setFromQuaternion(camQuat, 'YXZ');
+      // UI convention: +x = tilt camera UP above horizon, +y = orbit RIGHT, +z = roll
+      const rawX = Math.round(THREE.MathUtils.radToDeg(-_readEuler.x));
+      const rawY = Math.round(THREE.MathUtils.radToDeg(_readEuler.y));
+      const rawZ = Math.round(THREE.MathUtils.radToDeg(_readEuler.z));
+      return {
+        x: rawX === 0 ? 0 : rawX,
+        y: rawY === 0 ? 0 : rawY,
+        z: rawZ === 0 ? 0 : rawZ,
+      };
     };
 
     const emitCameraAnglesIfChanged = () => {
@@ -589,16 +638,34 @@ export const PuzzleViewport3D = forwardRef<
         let keepAnimating = false;
         if (cameraGoalActive) {
           const factor = isSoftwareGl ? 1 : 1 - Math.exp(-11 * dt);
-          camera.position.lerp(cameraGoalPos, factor);
-          cameraRollDeg = THREE.MathUtils.lerp(cameraRollDeg, 0, factor);
-          if (camera.position.distanceTo(cameraGoalPos) < 0.015 && Math.abs(cameraRollDeg) < 0.2) {
-            camera.position.copy(cameraGoalPos);
-            cameraRollDeg = 0;
+          camQuat.slerp(cameraGoalQuat, factor).normalize();
+          camDistance = THREE.MathUtils.lerp(camDistance, cameraGoalDistance, factor);
+          const angleDiff = camQuat.angleTo(cameraGoalQuat);
+          if (angleDiff < 0.004 && Math.abs(camDistance - cameraGoalDistance) < 0.015) {
+            camQuat.copy(cameraGoalQuat);
+            camDistance = cameraGoalDistance;
             cameraGoalActive = false;
           } else {
             keepAnimating = true;
           }
-          camera.lookAt(controls.target);
+          applyCameraTransform();
+        } else if (
+          !isSoftwareGl &&
+          !isOrbitDragging &&
+          (Math.abs(velYaw) > 1e-4 || Math.abs(velPitch) > 1e-4 || Math.abs(velRoll) > 1e-4)
+        ) {
+          applyScreenOrbitDelta(velYaw * dt, velPitch * dt, velRoll * dt);
+          const decay = Math.exp(-10 * dt);
+          velYaw *= decay;
+          velPitch *= decay;
+          velRoll *= decay;
+          if (Math.abs(velYaw) <= 1e-3 && Math.abs(velPitch) <= 1e-3 && Math.abs(velRoll) <= 1e-3) {
+            velYaw = 0;
+            velPitch = 0;
+            velRoll = 0;
+          } else {
+            keepAnimating = true;
+          }
         }
 
         if (!activeTurn && turnQueue.length > 0) {
@@ -623,18 +690,7 @@ export const PuzzleViewport3D = forwardRef<
           }
         }
 
-        suppressAngleEmit = true;
-        const controlsMoved = controls.update();
-        suppressAngleEmit = false;
-        if (Math.abs(cameraRollDeg) > 0.01) {
-          camera.rotateZ(THREE.MathUtils.degToRad(cameraRollDeg));
-          camera.updateMatrixWorld();
-        }
         emitCameraAnglesIfChanged();
-        if (controlsMoved && controls.enableDamping && !isSoftwareGl) {
-          keepAnimating = true;
-        }
-
         renderer.render(scene, camera);
 
         const done = () => {
@@ -648,22 +704,23 @@ export const PuzzleViewport3D = forwardRef<
       });
     }
 
-    controls.addEventListener('change', requestRender);
-    controls.addEventListener('start', () => {
-      cameraGoalActive = false;
-    });
-
     const setCameraGoal = (preset: CameraPreset, immediate = false) => {
       const cfg = getCameraPresetConfig(puzzleTypeRef.current, preset);
       _targetPos.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
-      cameraGoalPos.copy(_targetPos);
+      cameraGoalDistance = THREE.MathUtils.clamp(
+        _targetPos.length() || 7.2,
+        MIN_DISTANCE,
+        MAX_DISTANCE,
+      );
+      quatFromPosition(_targetPos, cameraGoalQuat);
+      velYaw = 0;
+      velPitch = 0;
+      velRoll = 0;
       if (isSoftwareGl || immediate) {
-        camera.position.copy(cameraGoalPos);
-        cameraRollDeg = 0;
-        controls.target.set(0, 0, 0);
-        camera.lookAt(controls.target);
-        controls.update();
+        camQuat.copy(cameraGoalQuat);
+        camDistance = cameraGoalDistance;
         cameraGoalActive = false;
+        applyCameraTransform();
         emitCameraAnglesIfChanged();
       } else {
         cameraGoalActive = true;
@@ -673,27 +730,29 @@ export const PuzzleViewport3D = forwardRef<
 
     const setCameraAngles = (angles: CameraAngles) => {
       cameraGoalActive = false;
-      const r = THREE.MathUtils.clamp(camera.position.length() || 7.2, 3.4, 12.5);
-      const pitch = THREE.MathUtils.clamp(angles.x, -89, 89);
-      const phi = THREE.MathUtils.degToRad(90 - pitch);
-      const theta = THREE.MathUtils.degToRad(angles.y);
-      _spherical.set(r, phi, theta);
-      camera.position.setFromSpherical(_spherical);
-      cameraRollDeg = THREE.MathUtils.clamp(angles.z, -180, 180);
-      lastEmittedAngles.x = Math.round(pitch);
-      lastEmittedAngles.y = Math.round(angles.y);
-      lastEmittedAngles.z = Math.round(cameraRollDeg);
+      velYaw = 0;
+      velPitch = 0;
+      velRoll = 0;
+      const clampedX = THREE.MathUtils.clamp(angles.x, -180, 180);
+      const clampedY = THREE.MathUtils.clamp(angles.y, -180, 180);
+      const clampedZ = THREE.MathUtils.clamp(angles.z, -180, 180);
+      _readEuler.set(
+        THREE.MathUtils.degToRad(-clampedX),
+        THREE.MathUtils.degToRad(clampedY),
+        THREE.MathUtils.degToRad(clampedZ),
+        'YXZ',
+      );
+      camQuat.setFromEuler(_readEuler).normalize();
+      applyCameraTransform();
+      lastEmittedAngles.x = Math.round(clampedX);
+      lastEmittedAngles.y = Math.round(clampedY);
+      lastEmittedAngles.z = Math.round(clampedZ);
       suppressAngleEmit = true;
-      controls.update();
-      if (Math.abs(cameraRollDeg) > 0.01) {
-        camera.rotateZ(THREE.MathUtils.degToRad(cameraRollDeg));
-        camera.updateMatrixWorld();
-      }
-      suppressAngleEmit = false;
       requestRender();
+      suppressAngleEmit = false;
     };
 
-    // Raycasting, Painting & Swipe-to-Turn Interaction
+    // Unified Raycasting, Painting, Swipe-to-Turn & Unrestricted Orbit State Machine
     const raycaster = new THREE.Raycaster();
     let downX = 0;
     let downY = 0;
@@ -703,24 +762,28 @@ export const PuzzleViewport3D = forwardRef<
     let lastHoverTime = 0;
 
     const dom = renderer.domElement;
-    const activePointers = new Set<number>();
+    const activePointers = new Map<number, { x: number; y: number }>();
 
     let swipeTurnActive = false;
     let swipePointerId: number | null = null;
     let dragPaintPointerId: number | null = null;
+    let isOrbitDragging = false;
+    let orbitPointerId: number | null = null;
+    let lastOrbitX = 0;
+    let lastOrbitY = 0;
+
+    // Two-finger gesture state (pinch zoom + twist Z roll + midpoint orbit)
+    let isMultiTouching = false;
+    let prevMultiDist = 0;
+    let prevMultiAngle = 0;
+    let prevMultiMidX = 0;
+    let prevMultiMidY = 0;
+
     let swipeStickerIndex = -1;
     let swipeFisherPieceIndex = -1;
     const swipeHitPoint = new THREE.Vector3();
     const swipeHitNormal = new THREE.Vector3();
     let swipeTriggered = false;
-
-    const restoreRotate = () => {
-      controls.enabled = true;
-      controls.enableRotate =
-        toolModeRef.current === 'turn' || toolModeRef.current === 'view'
-          ? true
-          : !dragPaintModeRef.current;
-    };
 
     const releaseCaptureSafe = (pointerId: number | null) => {
       if (pointerId === null) return;
@@ -739,7 +802,6 @@ export const PuzzleViewport3D = forwardRef<
       swipeTriggered = false;
       swipePointerId = null;
       releaseCaptureSafe(id);
-      restoreRotate();
       dom.style.cursor =
         toolModeRef.current === 'paint' && dragPaintModeRef.current
           ? 'crosshair'
@@ -752,6 +814,36 @@ export const PuzzleViewport3D = forwardRef<
       lastPaintedInDrag = -1;
       dragPaintPointerId = null;
       releaseCaptureSafe(id);
+    };
+
+    const cancelOrbitDrag = () => {
+      const id = orbitPointerId;
+      isOrbitDragging = false;
+      orbitPointerId = null;
+      releaseCaptureSafe(id);
+      dom.style.cursor =
+        toolModeRef.current === 'paint' && dragPaintModeRef.current
+          ? 'crosshair'
+          : 'grab';
+    };
+
+    const beginMultiTouchState = () => {
+      const pts = Array.from(activePointers.values());
+      if (pts.length < 2) {
+        isMultiTouching = false;
+        return;
+      }
+      const p0 = pts[0];
+      const p1 = pts[1];
+      prevMultiDist = Math.max(10, Math.hypot(p1.x - p0.x, p1.y - p0.y));
+      prevMultiAngle = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+      prevMultiMidX = (p0.x + p1.x) * 0.5;
+      prevMultiMidY = (p0.y + p1.y) * 0.5;
+      isMultiTouching = true;
+      cameraGoalActive = false;
+      velYaw = 0;
+      velPitch = 0;
+      velRoll = 0;
     };
 
     const _hitWorldNormal = new THREE.Vector3();
@@ -877,21 +969,45 @@ export const PuzzleViewport3D = forwardRef<
       requestRender();
     };
 
+    const startOrbitDrag = (e: PointerEvent, isTouch: boolean) => {
+      isOrbitDragging = true;
+      orbitPointerId = e.pointerId;
+      lastOrbitX = e.clientX;
+      lastOrbitY = e.clientY;
+      lastOrbitMoveTime = performance.now();
+      cameraGoalActive = false;
+      velYaw = 0;
+      velPitch = 0;
+      velRoll = 0;
+      dom.style.cursor = 'grabbing';
+      if (!isTouch) {
+        try {
+          dom.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore if capture is unsupported
+        }
+      }
+      e.preventDefault();
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       // A primary pointerdown guarantees no stale touch pointers remain from an aborted gesture
       if (e.isPrimary) {
         activePointers.clear();
+        isMultiTouching = false;
         if (swipeTurnActive) cancelSwipeTurn();
         if (isDragPainting) cancelDragPaint();
+        if (isOrbitDragging) cancelOrbitDrag();
       }
-      activePointers.add(e.pointerId);
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-      // Multi-touch (pinch/zoom/two-finger orbit): cancel any slice swipe or drag-paint
+      // Multi-touch (pinch zoom + twist Z roll + midpoint orbit)
       if (activePointers.size >= 2) {
         if (swipeTurnActive) cancelSwipeTurn();
         if (isDragPainting) cancelDragPaint();
-        controls.enabled = true;
-        controls.enableRotate = true;
+        if (isOrbitDragging) cancelOrbitDrag();
+        beginMultiTouchState();
+        e.preventDefault();
         return;
       }
 
@@ -899,18 +1015,18 @@ export const PuzzleViewport3D = forwardRef<
       downY = e.clientY;
       downButton = e.button;
 
-      // Right mouse button always orbits the camera without turning slices or painting
+      const isTouch = e.pointerType === 'touch';
+
+      // Right mouse button always orbits freely without turning slices or painting
       if (e.button === 2) {
-        controls.enabled = true;
-        controls.enableRotate = true;
-        dom.style.cursor = 'grabbing';
+        startOrbitDrag(e, false);
         return;
       }
 
-      const isTouch = e.pointerType === 'touch';
       const isPrimaryAction = e.button === 0 || isTouch;
+      if (!isPrimaryAction) return;
 
-      if (toolModeRef.current === 'turn' && isPrimaryAction) {
+      if (toolModeRef.current === 'turn') {
         const hitInfo = getHitStickerInfo(e.clientX, e.clientY, isTouch);
         const built = engineRef.current?.builtPuzzle;
         if (hitInfo && built) {
@@ -934,8 +1050,6 @@ export const PuzzleViewport3D = forwardRef<
             }
 
             swipeTriggered = false;
-            controls.enableRotate = false;
-            controls.enabled = false;
             dom.style.cursor = 'grabbing';
             if (!isTouch) {
               try {
@@ -944,25 +1058,19 @@ export const PuzzleViewport3D = forwardRef<
                 // Ignore if capture is unsupported
               }
             }
-            // Stop OrbitControls._onPointerDown on the SAME dom element from grabbing this touch/drag
             e.preventDefault();
-            e.stopImmediatePropagation();
-            e.stopPropagation();
             return;
           }
         }
-        // Tapped background in turn mode -> let OrbitControls rotate the camera
-        controls.enabled = true;
-        controls.enableRotate = true;
+        // Background drag in turn mode -> unrestricted free camera orbit
+        startOrbitDrag(e, isTouch);
         return;
       }
 
-      if (toolModeRef.current === 'paint' && dragPaintModeRef.current && isPrimaryAction) {
+      if (toolModeRef.current === 'paint' && dragPaintModeRef.current) {
         isDragPainting = true;
         dragPaintPointerId = e.pointerId;
         lastPaintedInDrag = -1;
-        controls.enableRotate = false;
-        controls.enabled = false;
         if (!isTouch) {
           try {
             dom.setPointerCapture(e.pointerId);
@@ -971,18 +1079,55 @@ export const PuzzleViewport3D = forwardRef<
           }
         }
         e.preventDefault();
-        e.stopImmediatePropagation();
-        e.stopPropagation();
         const hit = getHitSticker(e.clientX, e.clientY, isTouch);
         if (hit) {
           const idx = hit.userData.stickerIndex as number;
           lastPaintedInDrag = idx;
           onStickerClickRef.current(idx, false);
         }
+        return;
       }
+
+      // Orbit mode, or paint/eyedropper/eraser drag-to-orbit (quick tap still edits sticker on pointerup)
+      startOrbitDrag(e, isTouch);
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (activePointers.has(e.pointerId)) {
+        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+
+      // Two-finger pinch zoom + twist Z roll + midpoint free orbit
+      if (isMultiTouching && activePointers.size >= 2) {
+        const pts = Array.from(activePointers.values());
+        const p0 = pts[0];
+        const p1 = pts[1];
+        const curDist = Math.max(10, Math.hypot(p1.x - p0.x, p1.y - p0.y));
+        const curAngle = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+        const curMidX = (p0.x + p1.x) * 0.5;
+        const curMidY = (p0.y + p1.y) * 0.5;
+
+        const scaleRatio = prevMultiDist / curDist;
+        camDistance = THREE.MathUtils.clamp(camDistance * scaleRatio, MIN_DISTANCE, MAX_DISTANCE);
+
+        let dAngle = curAngle - prevMultiAngle;
+        if (dAngle > Math.PI) dAngle -= Math.PI * 2;
+        if (dAngle < -Math.PI) dAngle += Math.PI * 2;
+
+        const dx = curMidX - prevMultiMidX;
+        const dy = curMidY - prevMultiMidY;
+
+        prevMultiDist = curDist;
+        prevMultiAngle = curAngle;
+        prevMultiMidX = curMidX;
+        prevMultiMidY = curMidY;
+
+        applyScreenOrbitDelta(-dx * ROTATE_SENSITIVITY, -dy * ROTATE_SENSITIVITY, dAngle);
+        emitCameraAnglesIfChanged();
+        requestRender();
+        return;
+      }
+
       if (swipeTurnActive) {
         if (e.pointerId !== swipePointerId) return;
         if (!swipeTriggered) {
@@ -1024,6 +1169,45 @@ export const PuzzleViewport3D = forwardRef<
         return;
       }
 
+      if (isOrbitDragging) {
+        if (e.pointerId !== orbitPointerId) return;
+        const now = performance.now();
+        const dtSec = Math.max(0.008, Math.min(0.05, (now - lastOrbitMoveTime) / 1000));
+        lastOrbitMoveTime = now;
+
+        const dx = e.clientX - lastOrbitX;
+        const dy = e.clientY - lastOrbitY;
+        lastOrbitX = e.clientX;
+        lastOrbitY = e.clientY;
+
+        if (e.shiftKey) {
+          // Shift + drag directly rolls around the camera's Z view axis
+          const rect = dom.getBoundingClientRect();
+          const cx = rect.left + rect.width * 0.5;
+          const cy = rect.top + rect.height * 0.5;
+          const aPrev = Math.atan2(lastOrbitY - dy - cy, lastOrbitX - dx - cx);
+          const aCurr = Math.atan2(lastOrbitY - cy, lastOrbitX - cx);
+          let dRoll = aCurr - aPrev;
+          if (dRoll > Math.PI) dRoll -= Math.PI * 2;
+          if (dRoll < -Math.PI) dRoll += Math.PI * 2;
+          const rollStep = Math.abs(dRoll) < 0.5 ? dRoll : dx * ROTATE_SENSITIVITY;
+          applyScreenOrbitDelta(0, 0, rollStep);
+          velYaw = 0;
+          velPitch = 0;
+          velRoll = THREE.MathUtils.clamp(rollStep / dtSec, -6, 6);
+        } else {
+          const dYaw = -dx * ROTATE_SENSITIVITY;
+          const dPitch = -dy * ROTATE_SENSITIVITY;
+          applyScreenOrbitDelta(dYaw, dPitch, 0);
+          velYaw = THREE.MathUtils.clamp(dYaw / dtSec, -8, 8);
+          velPitch = THREE.MathUtils.clamp(dPitch / dtSec, -8, 8);
+          velRoll = 0;
+        }
+        emitCameraAnglesIfChanged();
+        requestRender();
+        return;
+      }
+
       if (isDragPainting) {
         if (e.pointerId !== dragPaintPointerId) return;
         const hit = getHitSticker(e.clientX, e.clientY);
@@ -1053,6 +1237,15 @@ export const PuzzleViewport3D = forwardRef<
     const onPointerUp = (e: PointerEvent) => {
       activePointers.delete(e.pointerId);
 
+      if (isMultiTouching) {
+        if (activePointers.size < 2) {
+          isMultiTouching = false;
+        } else {
+          beginMultiTouchState();
+        }
+        return;
+      }
+
       if (swipeTurnActive) {
         if (e.pointerId === swipePointerId) {
           cancelSwipeTurn();
@@ -1063,17 +1256,22 @@ export const PuzzleViewport3D = forwardRef<
       if (isDragPainting) {
         if (e.pointerId === dragPaintPointerId) {
           cancelDragPaint();
-          restoreRotate();
         }
         return;
       }
 
-      if (downButton === 2) {
-        restoreRotate();
-        dom.style.cursor =
-          toolModeRef.current === 'paint' && dragPaintModeRef.current
-            ? 'crosshair'
-            : 'grab';
+      const wasOrbiting = isOrbitDragging && e.pointerId === orbitPointerId;
+      if (wasOrbiting) {
+        cancelOrbitDrag();
+        // If user barely moved before releasing, treat as click/tap (don't add momentum)
+        const moveAge = performance.now() - lastOrbitMoveTime;
+        if (moveAge > 90) {
+          velYaw = 0;
+          velPitch = 0;
+          velRoll = 0;
+        } else if (!isSoftwareGl) {
+          requestRender();
+        }
       }
 
       if (e.target !== dom) return;
@@ -1085,6 +1283,9 @@ export const PuzzleViewport3D = forwardRef<
         toolModeRef.current === 'eyedropper' ||
         toolModeRef.current === 'eraser';
       if (dist < tapThreshold && isPaintLikeMode) {
+        velYaw = 0;
+        velPitch = 0;
+        velRoll = 0;
         const hit = getHitSticker(e.clientX, e.clientY);
         if (hit) {
           const idx = hit.userData.stickerIndex as number;
@@ -1095,16 +1296,28 @@ export const PuzzleViewport3D = forwardRef<
 
     const onPointerCancel = (e: PointerEvent) => {
       activePointers.delete(e.pointerId);
+      if (activePointers.size < 2) isMultiTouching = false;
       if (swipeTurnActive && e.pointerId === swipePointerId) {
         cancelSwipeTurn();
       }
       if (isDragPainting && e.pointerId === dragPaintPointerId) {
         cancelDragPaint();
-        restoreRotate();
       }
-      if (activePointers.size === 0) {
-        restoreRotate();
+      if (isOrbitDragging && e.pointerId === orbitPointerId) {
+        cancelOrbitDrag();
+        velYaw = 0;
+        velPitch = 0;
+        velRoll = 0;
       }
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      cameraGoalActive = false;
+      const zoomFactor = e.deltaY > 0 ? 1.08 : 1 / 1.08;
+      camDistance = THREE.MathUtils.clamp(camDistance * zoomFactor, MIN_DISTANCE, MAX_DISTANCE);
+      applyCameraTransform();
+      requestRender();
     };
 
     const onContextMenu = (e: MouseEvent) => {
@@ -1114,33 +1327,31 @@ export const PuzzleViewport3D = forwardRef<
     const onPointerLeave = (e: PointerEvent) => {
       // Touch browsers can fire pointerleave during active drags; rely on pointerup/pointercancel
       if (e.pointerType === 'touch') return;
-      if (swipeTurnActive && e.pointerId === swipePointerId) {
-        cancelSwipeTurn();
+      if (!isOrbitDragging && !swipeTurnActive && !isDragPainting) {
+        setHoveredMesh(null);
       }
-      if (isDragPainting && e.pointerId === dragPaintPointerId) {
-        cancelDragPaint();
-        restoreRotate();
-      }
-      setHoveredMesh(null);
     };
 
     const onTouchMovePrevent = (e: TouchEvent) => {
-      if (swipeTurnActive || isDragPainting || e.touches.length >= 1) {
+      if (swipeTurnActive || isDragPainting || isOrbitDragging || e.touches.length >= 1) {
         e.preventDefault();
       }
     };
 
     const onWindowBlur = () => {
       activePointers.clear();
+      isMultiTouching = false;
+      velYaw = 0;
+      velPitch = 0;
+      velRoll = 0;
       if (swipeTurnActive) cancelSwipeTurn();
-      if (isDragPainting) {
-        cancelDragPaint();
-        restoreRotate();
-      }
+      if (isDragPainting) cancelDragPaint();
+      if (isOrbitDragging) cancelOrbitDrag();
     };
 
-    dom.addEventListener('pointerdown', onPointerDown, true);
+    dom.addEventListener('pointerdown', onPointerDown);
     dom.addEventListener('pointerleave', onPointerLeave);
+    dom.addEventListener('wheel', onWheel, { passive: false });
     dom.addEventListener('contextmenu', onContextMenu);
     dom.addEventListener('touchmove', onTouchMovePrevent, { passive: false });
     window.addEventListener('pointermove', onPointerMove);
@@ -1194,7 +1405,6 @@ export const PuzzleViewport3D = forwardRef<
       renderer,
       scene,
       camera,
-      controls,
       puzzleRoot,
       builtPuzzle: null,
       requestRender,
@@ -1220,9 +1430,9 @@ export const PuzzleViewport3D = forwardRef<
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       resizeObserver.disconnect();
-      controls.dispose();
-      dom.removeEventListener('pointerdown', onPointerDown, true);
+      dom.removeEventListener('pointerdown', onPointerDown);
       dom.removeEventListener('pointerleave', onPointerLeave);
+      dom.removeEventListener('wheel', onWheel);
       dom.removeEventListener('contextmenu', onContextMenu);
       dom.removeEventListener('touchmove', onTouchMovePrevent);
       window.removeEventListener('pointermove', onPointerMove);
@@ -1244,14 +1454,10 @@ export const PuzzleViewport3D = forwardRef<
     };
   }, []);
 
-  // Update OrbitControls enableRotate when dragPaintMode or toolMode toggles
+  // Update cursor when dragPaintMode or toolMode toggles
   useEffect(() => {
     const eng = engineRef.current;
     if (!eng) return;
-    const allowRotate =
-      toolMode === 'view' || toolMode === 'turn' ? true : !dragPaintMode;
-    eng.controls.enabled = true;
-    eng.controls.enableRotate = allowRotate;
     eng.renderer.domElement.style.cursor =
       toolMode === 'paint' && dragPaintMode ? 'crosshair' : 'grab';
   }, [dragPaintMode, toolMode]);
