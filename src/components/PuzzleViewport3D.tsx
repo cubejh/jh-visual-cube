@@ -696,6 +696,7 @@ export const PuzzleViewport3D = forwardRef<
     let swipeTriggered = false;
 
     const restoreRotate = () => {
+      controls.enabled = true;
       controls.enableRotate =
         toolModeRef.current === 'turn' || toolModeRef.current === 'view'
           ? true
@@ -734,9 +735,16 @@ export const PuzzleViewport3D = forwardRef<
       releaseCaptureSafe(id);
     };
 
+    const _hitWorldNormal = new THREE.Vector3();
+    const _stickerWorldNormal = new THREE.Vector3();
+    const _stickerWorldCenter = new THREE.Vector3();
+    const _stickerWorldQuat = new THREE.Quaternion();
+    const _camLookDir = new THREE.Vector3();
+
     const getHitStickerInfo = (
       clientX: number,
       clientY: number,
+      allowBodyFallback = false,
     ): { mesh: THREE.Mesh; point: THREE.Vector3 } | null => {
       const built = engineRef.current?.builtPuzzle;
       if (!built) return null;
@@ -748,11 +756,67 @@ export const PuzzleViewport3D = forwardRef<
       if (hits.length > 0) {
         return { mesh: hits[0].object as THREE.Mesh, point: hits[0].point.clone() };
       }
+
+      // On touch screens, if the finger lands on a black gap/bevel/edge of the cube,
+      // snap to the nearest sticker on that face instead of rotating the camera.
+      if (allowBodyFallback) {
+        const bodyHits = raycaster.intersectObject(built.group, true);
+        const bodyHit = bodyHits.find((h) => h.object instanceof THREE.Mesh && h.face);
+        if (bodyHit && bodyHit.face) {
+          _hitWorldNormal
+            .copy(bodyHit.face.normal)
+            .transformDirection(bodyHit.object.matrixWorld)
+            .normalize();
+          camera.getWorldDirection(_camLookDir);
+
+          let bestSameFace: THREE.Mesh | null = null;
+          let bestSameFaceDist = Infinity;
+          let bestFacingCam: THREE.Mesh | null = null;
+          let bestFacingCamDist = Infinity;
+
+          for (let i = 0; i < built.stickerMeshes.length; i++) {
+            const mesh = built.stickerMeshes[i];
+            const idx = mesh.userData.stickerIndex as number;
+            const meta = built.stickerMeta[idx];
+            if (!meta) continue;
+            if (!mesh.geometry.boundingSphere) {
+              mesh.geometry.computeBoundingSphere();
+            }
+            const bs = mesh.geometry.boundingSphere;
+            if (!bs) continue;
+
+            _stickerWorldCenter.copy(bs.center).applyMatrix4(mesh.matrixWorld);
+            const distSq = bodyHit.point.distanceToSquared(_stickerWorldCenter);
+
+            mesh.getWorldQuaternion(_stickerWorldQuat);
+            _stickerWorldNormal.copy(meta.normal).applyQuaternion(_stickerWorldQuat).normalize();
+
+            if (_stickerWorldNormal.dot(_hitWorldNormal) > 0.65 && distSq < bestSameFaceDist) {
+              bestSameFaceDist = distSq;
+              bestSameFace = mesh;
+            }
+            if (_stickerWorldNormal.dot(_camLookDir) < 0 && distSq < bestFacingCamDist) {
+              bestFacingCamDist = distSq;
+              bestFacingCam = mesh;
+            }
+          }
+
+          const chosen = bestSameFace ?? bestFacingCam;
+          if (chosen) {
+            return { mesh: chosen, point: bodyHit.point.clone() };
+          }
+        }
+      }
+
       return null;
     };
 
-    const getHitSticker = (clientX: number, clientY: number): THREE.Mesh | null => {
-      return getHitStickerInfo(clientX, clientY)?.mesh ?? null;
+    const getHitSticker = (
+      clientX: number,
+      clientY: number,
+      allowBodyFallback = false,
+    ): THREE.Mesh | null => {
+      return getHitStickerInfo(clientX, clientY, allowBodyFallback)?.mesh ?? null;
     };
 
     const setHoveredMesh = (mesh: THREE.Mesh | null) => {
@@ -795,12 +859,19 @@ export const PuzzleViewport3D = forwardRef<
     };
 
     const onPointerDown = (e: PointerEvent) => {
+      // A primary pointerdown guarantees no stale touch pointers remain from an aborted gesture
+      if (e.isPrimary) {
+        activePointers.clear();
+        if (swipeTurnActive) cancelSwipeTurn();
+        if (isDragPainting) cancelDragPaint();
+      }
       activePointers.add(e.pointerId);
 
       // Multi-touch (pinch/zoom/two-finger orbit): cancel any slice swipe or drag-paint
       if (activePointers.size >= 2) {
         if (swipeTurnActive) cancelSwipeTurn();
         if (isDragPainting) cancelDragPaint();
+        controls.enabled = true;
         controls.enableRotate = true;
         return;
       }
@@ -811,15 +882,17 @@ export const PuzzleViewport3D = forwardRef<
 
       // Right mouse button always orbits the camera without turning slices or painting
       if (e.button === 2) {
+        controls.enabled = true;
         controls.enableRotate = true;
         dom.style.cursor = 'grabbing';
         return;
       }
 
-      const isPrimaryAction = e.button === 0 || e.pointerType === 'touch';
+      const isTouch = e.pointerType === 'touch';
+      const isPrimaryAction = e.button === 0 || isTouch;
 
       if (toolModeRef.current === 'turn' && isPrimaryAction) {
-        const hitInfo = getHitStickerInfo(e.clientX, e.clientY);
+        const hitInfo = getHitStickerInfo(e.clientX, e.clientY, isTouch);
         const built = engineRef.current?.builtPuzzle;
         if (hitInfo && built) {
           const hit = hitInfo.mesh;
@@ -843,18 +916,23 @@ export const PuzzleViewport3D = forwardRef<
 
             swipeTriggered = false;
             controls.enableRotate = false;
+            controls.enabled = false;
             dom.style.cursor = 'grabbing';
-            try {
-              dom.setPointerCapture(e.pointerId);
-            } catch {
-              // Ignore if capture is unsupported
+            if (!isTouch) {
+              try {
+                dom.setPointerCapture(e.pointerId);
+              } catch {
+                // Ignore if capture is unsupported
+              }
             }
-            // Prevent OrbitControls from fighting a single-finger/mouse swipe on a sticker
+            // Stop OrbitControls._onPointerDown on the SAME dom element from grabbing this touch/drag
+            e.stopImmediatePropagation();
             e.stopPropagation();
             return;
           }
         }
         // Tapped background in turn mode -> let OrbitControls rotate the camera
+        controls.enabled = true;
         controls.enableRotate = true;
         return;
       }
@@ -864,13 +942,17 @@ export const PuzzleViewport3D = forwardRef<
         dragPaintPointerId = e.pointerId;
         lastPaintedInDrag = -1;
         controls.enableRotate = false;
-        try {
-          dom.setPointerCapture(e.pointerId);
-        } catch {
-          // Ignore if capture is unsupported
+        controls.enabled = false;
+        if (!isTouch) {
+          try {
+            dom.setPointerCapture(e.pointerId);
+          } catch {
+            // Ignore if capture is unsupported
+          }
         }
+        e.stopImmediatePropagation();
         e.stopPropagation();
-        const hit = getHitSticker(e.clientX, e.clientY);
+        const hit = getHitSticker(e.clientX, e.clientY, isTouch);
         if (hit) {
           const idx = hit.userData.stickerIndex as number;
           lastPaintedInDrag = idx;
@@ -885,7 +967,7 @@ export const PuzzleViewport3D = forwardRef<
         if (!swipeTriggered) {
           const dx = e.clientX - downX;
           const dy = e.clientY - downY;
-          const threshold = e.pointerType === 'touch' ? 10 : 12;
+          const threshold = e.pointerType === 'touch' ? 8 : 12;
           if (Math.hypot(dx, dy) >= threshold) {
             _camRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
             _camUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
@@ -937,8 +1019,8 @@ export const PuzzleViewport3D = forwardRef<
         return;
       }
 
-      // Skip hover raycasting on touch pointers
-      if (e.pointerType === 'touch') return;
+      // Skip hover raycasting on touch pointers or when hovering UI overlays
+      if (e.pointerType === 'touch' || e.target !== dom) return;
 
       const now = performance.now();
       if (now - lastHoverTime < 40) return;
@@ -972,6 +1054,8 @@ export const PuzzleViewport3D = forwardRef<
             ? 'crosshair'
             : 'grab';
       }
+
+      if (e.target !== dom) return;
 
       const dist = Math.hypot(e.clientX - downX, e.clientY - downY);
       const tapThreshold = e.pointerType === 'touch' ? 10 : 5;
@@ -1019,12 +1103,29 @@ export const PuzzleViewport3D = forwardRef<
       setHoveredMesh(null);
     };
 
+    const onTouchMovePrevent = (e: TouchEvent) => {
+      if (swipeTurnActive || isDragPainting || e.touches.length >= 1) {
+        e.preventDefault();
+      }
+    };
+
+    const onWindowBlur = () => {
+      activePointers.clear();
+      if (swipeTurnActive) cancelSwipeTurn();
+      if (isDragPainting) {
+        cancelDragPaint();
+        restoreRotate();
+      }
+    };
+
     dom.addEventListener('pointerdown', onPointerDown, true);
-    dom.addEventListener('pointermove', onPointerMove);
-    dom.addEventListener('pointerup', onPointerUp);
-    dom.addEventListener('pointercancel', onPointerCancel);
     dom.addEventListener('pointerleave', onPointerLeave);
     dom.addEventListener('contextmenu', onContextMenu);
+    dom.addEventListener('touchmove', onTouchMovePrevent, { passive: false });
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('blur', onWindowBlur);
 
     const onContextLost = (e: Event) => {
       e.preventDefault();
@@ -1098,11 +1199,13 @@ export const PuzzleViewport3D = forwardRef<
       resizeObserver.disconnect();
       controls.dispose();
       dom.removeEventListener('pointerdown', onPointerDown, true);
-      dom.removeEventListener('pointermove', onPointerMove);
-      dom.removeEventListener('pointerup', onPointerUp);
-      dom.removeEventListener('pointercancel', onPointerCancel);
       dom.removeEventListener('pointerleave', onPointerLeave);
       dom.removeEventListener('contextmenu', onContextMenu);
+      dom.removeEventListener('touchmove', onTouchMovePrevent);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('blur', onWindowBlur);
       dom.removeEventListener('webglcontextlost', onContextLost);
       dom.removeEventListener('webglcontextrestored', onContextRestored);
 
