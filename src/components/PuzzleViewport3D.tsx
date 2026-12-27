@@ -88,6 +88,16 @@ function getCameraPresetConfig(puzzleType: PuzzleType, preset: CameraPreset) {
 
 // Reusable math objects outside render loop
 const _pointerNdc = new THREE.Vector2();
+const BASE_CAMERA_FOV = 36;
+
+function computeCameraFov(aspect: number): number {
+  if (aspect >= 1) return BASE_CAMERA_FOV;
+  const baseHalfTan = Math.tan(THREE.MathUtils.degToRad(BASE_CAMERA_FOV) / 2);
+  const adapted = THREE.MathUtils.radToDeg(
+    2 * Math.atan(baseHalfTan / Math.max(0.25, aspect)),
+  );
+  return Math.min(adapted, 75);
+}
 const _targetPos = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const _camUp = new THREE.Vector3();
@@ -187,6 +197,7 @@ export const PuzzleViewport3D = forwardRef<
 
       renderer.setPixelRatio(1);
       renderer.setSize(resolution, resolution, false);
+      camera.fov = BASE_CAMERA_FOV;
       camera.aspect = 1;
       camera.updateProjectionMatrix();
 
@@ -196,9 +207,11 @@ export const PuzzleViewport3D = forwardRef<
       const dataUrl = renderer.domElement.toDataURL('image/png');
 
       // Restore display dimensions
+      const restoredAspect = prevW / prevH;
       renderer.setPixelRatio(prevPr);
       renderer.setSize(prevW, prevH, false);
-      camera.aspect = prevW / prevH;
+      camera.aspect = restoredAspect;
+      camera.fov = computeCameraFov(restoredAspect);
       camera.updateProjectionMatrix();
 
       if (hoveredMesh && prevEmissiveHex !== null) {
@@ -249,7 +262,13 @@ export const PuzzleViewport3D = forwardRef<
     const scene = new THREE.Scene();
     scene.background = null; // Transparent background for PNG export
 
-    const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 100);
+    const initAspect = width / height;
+    const camera = new THREE.PerspectiveCamera(
+      computeCameraFov(initAspect),
+      initAspect,
+      0.1,
+      100,
+    );
     camera.position.set(4.2, 3.6, 4.6);
 
     const renderer = new THREE.WebGLRenderer({
@@ -926,6 +945,7 @@ export const PuzzleViewport3D = forwardRef<
               }
             }
             // Stop OrbitControls._onPointerDown on the SAME dom element from grabbing this touch/drag
+            e.preventDefault();
             e.stopImmediatePropagation();
             e.stopPropagation();
             return;
@@ -950,6 +970,7 @@ export const PuzzleViewport3D = forwardRef<
             // Ignore if capture is unsupported
           }
         }
+        e.preventDefault();
         e.stopImmediatePropagation();
         e.stopPropagation();
         const hit = getHitSticker(e.clientX, e.clientY, isTouch);
@@ -1143,7 +1164,9 @@ export const PuzzleViewport3D = forwardRef<
       if (!entry) return;
       const w = Math.max(1, Math.floor(entry.contentRect.width));
       const h = Math.max(1, Math.floor(entry.contentRect.height));
-      camera.aspect = w / h;
+      const aspect = w / h;
+      camera.aspect = aspect;
+      camera.fov = computeCameraFov(aspect);
       camera.updateProjectionMatrix();
       renderer.setSize(w, h, false);
       requestRender();
@@ -1227,6 +1250,7 @@ export const PuzzleViewport3D = forwardRef<
     if (!eng) return;
     const allowRotate =
       toolMode === 'view' || toolMode === 'turn' ? true : !dragPaintMode;
+    eng.controls.enabled = true;
     eng.controls.enableRotate = allowRotate;
     eng.renderer.domElement.style.cursor =
       toolMode === 'paint' && dragPaintMode ? 'crosshair' : 'grab';

@@ -162,8 +162,10 @@ export default function App() {
     z: 0,
   });
 
-  // UI state
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
+  // UI state (start collapsed on narrow mobile screens so the 3D canvas has full width)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false,
+  );
   const [miniNetOpen, setMiniNetOpen] = useState<boolean>(false);
   const [textModalOpen, setTextModalOpen] = useState<boolean>(false);
   const [presetMenuOpen, setPresetMenuOpen] = useState<boolean>(false);
@@ -624,7 +626,7 @@ export default function App() {
   return (
     <div className="relative flex flex-col w-full h-full bg-[#121417] text-neutral-100 overflow-hidden">
       {/* Minimal Top Bar */}
-      <header className="relative z-30 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 px-3 sm:px-4 py-2 bg-[#16191e] border-b border-white/10 shrink-0 overflow-x-auto">
+      <header className="relative z-30 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-4 px-3 sm:px-4 py-2 sm:py-2.5 bg-[#16191e] border-b border-white/10 shrink-0">
         <a
           href="#top"
           onClick={(e) => e.preventDefault()}
@@ -633,7 +635,7 @@ export default function App() {
           JH Visual Cube
         </a>
 
-        <div className="relative">
+        <div className="relative order-3 w-full sm:order-none sm:w-auto">
           <select
             id="puzzle-type-select"
             aria-label={isZh ? '選擇方塊類型' : 'Select puzzle'}
@@ -667,7 +669,7 @@ export default function App() {
               }
               setPresetMenuOpen(false);
             }}
-            className="appearance-none pl-3 pr-8 py-1.5 rounded-md bg-[#111317] border border-white/15 hover:border-white/30 text-xs font-medium text-neutral-100 focus:outline-none cursor-pointer"
+            className="w-full sm:w-auto appearance-none pl-3 pr-8 py-1.5 rounded-md bg-[#111317] border border-white/15 hover:border-white/30 text-xs font-medium text-neutral-100 focus:outline-none cursor-pointer"
           >
             {PUZZLE_GROUPS.map((grp) => (
               <optgroup
@@ -749,7 +751,7 @@ export default function App() {
       {/* Main Content Area: Left Sidebar + Viewport */}
       <div className="relative flex-1 flex min-h-0 overflow-hidden">
         {!sidebarCollapsed && (
-          <aside className="w-[296px] sm:w-[316px] shrink-0 h-full bg-[#16191e] border-r border-white/10 flex flex-col overflow-hidden z-20">
+          <aside className="absolute inset-y-0 left-0 sm:relative w-[296px] sm:w-[316px] max-w-[85vw] shrink-0 h-full bg-[#16191e]/98 sm:bg-[#16191e] border-r border-white/10 flex flex-col overflow-hidden z-30 sm:z-20 shadow-2xl sm:shadow-none">
             {/* Sidebar Header */}
             <div className="flex items-center justify-between px-3 py-2 border-b border-white/10 shrink-0">
               <span className="text-xs font-medium text-neutral-200 truncate">
