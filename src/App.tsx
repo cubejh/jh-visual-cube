@@ -624,7 +624,7 @@ export default function App() {
   return (
     <div className="relative flex flex-col w-full h-full bg-[#121417] text-neutral-100 overflow-hidden">
       {/* Minimal Top Bar */}
-      <header className="relative z-30 flex items-center justify-between gap-4 px-4 py-2.5 bg-[#16191e] border-b border-white/10 shrink-0">
+      <header className="relative z-30 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 px-3 sm:px-4 py-2 bg-[#16191e] border-b border-white/10 shrink-0 overflow-x-auto">
         <a
           href="#top"
           onClick={(e) => e.preventDefault()}
