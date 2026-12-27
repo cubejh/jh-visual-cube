@@ -12,7 +12,14 @@ import {
   getTriangle9SubFaces2D,
   insetPolygon,
 } from '../three/shapeUtils';
-import { PuzzleType, StickerState } from '../types/puzzle';
+import {
+  canSliceSq1,
+  createSolvedSq1State,
+  getSq1PlacedPieces,
+  SQ1_EQUATOR_STICKERS,
+  SQ1_SEAM_DEG,
+} from '../three/sq1Model';
+import { PuzzleType, Sq1State, StickerState } from '../types/puzzle';
 
 export interface PuzzleNet2DHandle {
   exportPng: (resolution: number) => Promise<string | null>;
@@ -21,6 +28,7 @@ export interface PuzzleNet2DHandle {
 interface PuzzleNet2DProps {
   puzzleType: PuzzleType;
   stickers: StickerState[];
+  sq1State?: Sq1State;
   onStickerClick: (index: number, isSecondary?: boolean) => void;
   compact?: boolean;
   lang?: 'zh' | 'en';
@@ -43,6 +51,15 @@ interface NetFaceLabel {
   isHeader?: boolean;
 }
 
+interface NetOverlayLine {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  stroke: string;
+  dashArray?: string;
+}
+
 interface NetGeometryData {
   viewBox: string;
   width: number;
@@ -50,6 +67,7 @@ interface NetGeometryData {
   bgShapes: { type: 'rect' | 'poly'; dOrPoints: string; rx?: number; x?: number; y?: number; w?: number; h?: number }[];
   stickers: SvgPolygonItem[];
   labels: NetFaceLabel[];
+  overlayLines?: NetOverlayLine[];
 }
 
 function ptsToStr(pts: { x: number; y: number }[]): string {
@@ -637,11 +655,189 @@ function buildMegaminxNet(): NetGeometryData {
   };
 }
 
+function buildSq1Net(sq1State: Sq1State): NetGeometryData {
+  // csTimer-style Square-1 2D net (no text labels):
+  //   Top:    U layer (rigid 60° kite corners & 30° triangular edges, Front at bottom edge)
+  //   Middle: Equator bar (left fixed half + right half reflecting flipped state & width)
+  //   Bottom: D layer (rigid 60° kite corners & 30° triangular edges viewed from below, Front at top edge)
+  const cx = 220;
+  const uCy = 148;
+  const eqY = 306;
+  const dCy = 464;
+  const R = 82; // inscribed square half-side (peak radius = R * sqrt(2) ≈ 116)
+  const sideThick = 15; // constant perpendicular band width for side stickers
+  const rSideUnit = 1 / Math.cos(THREE.MathUtils.degToRad(15));
+  const rPeakUnit = Math.SQRT2;
+
+  const bgShapes: NetGeometryData['bgShapes'] = [];
+  const stickers: SvgPolygonItem[] = [];
+  const labels: NetFaceLabel[] = [];
+  const overlayLines: NetOverlayLine[] = [];
+
+  // Rigid polar coordinate in layer XZ plane (x = sin α, z = cos α)
+  const polarPt = (deg: number, radius: number) => {
+    const rad = THREE.MathUtils.degToRad(deg);
+    return { x: Math.sin(rad) * radius, z: Math.cos(rad) * radius };
+  };
+
+  // Map layer-local XZ point to SVG point
+  // U layer (top view from +Y): +X right, +Z down (front at bottom edge)
+  // D layer (bottom view from -Y): +X right, +Z up (front at top edge)
+  const toSvg = (layer: 'U' | 'D', p: { x: number; z: number }) => {
+    if (layer === 'U') {
+      return new THREE.Vector2(cx + p.x, uCy + p.z);
+    }
+    return new THREE.Vector2(cx + p.x, dCy - p.z);
+  };
+
+  const placed = getSq1PlacedPieces(sq1State);
+  for (const p of placed) {
+    const a0 = SQ1_SEAM_DEG + p.startSlot * 30;
+    const isCorner = p.def.type === 'C';
+    const a1 = a0 + (isCorner ? 60 : 30);
+    const aMid = a0 + 30;
+    const centerSvg = toSvg(p.layer, { x: 0, z: 0 });
+
+    const rSideOut = (R + 2.5) * rSideUnit;
+    const rPeakOut = (R + 2.5) * rPeakUnit;
+    const rSideIn = (R - sideThick) * rSideUnit;
+    const rPeakIn = (R - sideThick) * rPeakUnit;
+
+    const p0Out = toSvg(p.layer, polarPt(a0, rSideOut));
+    const p1Out = toSvg(p.layer, polarPt(a1, rSideOut));
+    const pMidOut = isCorner ? toSvg(p.layer, polarPt(aMid, rPeakOut)) : null;
+
+    const bgPts = pMidOut ? [centerSvg, p0Out, pMidOut, p1Out] : [centerSvg, p0Out, p1Out];
+    bgShapes.push({ type: 'poly', dOrPoints: ptsToStr(bgPts) });
+
+    // Top/bottom face sticker (parallel inset from outer edge)
+    const p0In = toSvg(p.layer, polarPt(a0, rSideIn));
+    const p1In = toSvg(p.layer, polarPt(a1, rSideIn));
+    const pMidIn = isCorner ? toSvg(p.layer, polarPt(aMid, rPeakIn)) : null;
+    const topVerts = insetPolygon(
+      pMidIn ? [centerSvg, p0In, pMidIn, p1In] : [centerSvg, p0In, p1In],
+      2,
+    );
+    stickers.push({
+      index: p.def.topSticker,
+      points: ptsToStr(topVerts),
+      pathD: roundedPolyPathD(topVerts, 2.2),
+    });
+
+    // Side sticker bands (swap corner sides when piece flipped to opposite layer)
+    const s0Idx = p.isFlipped && isCorner ? p.def.sideStickers[1] : p.def.sideStickers[0];
+    const s1Idx = p.isFlipped && isCorner ? p.def.sideStickers[0] : p.def.sideStickers[1];
+
+    if (isCorner && pMidOut && pMidIn) {
+      const band0 = insetPolygon([p0In, p0Out, pMidOut, pMidIn], 1.5);
+      stickers.push({
+        index: s0Idx,
+        points: ptsToStr(band0),
+        pathD: roundedPolyPathD(band0, 1.8),
+      });
+      const band1 = insetPolygon([pMidIn, pMidOut, p1Out, p1In], 1.5);
+      stickers.push({
+        index: s1Idx,
+        points: ptsToStr(band1),
+        pathD: roundedPolyPathD(band1, 1.8),
+      });
+    } else {
+      const band0 = insetPolygon([p0In, p0Out, p1Out, p1In], 1.5);
+      stickers.push({
+        index: p.def.sideStickers[0],
+        points: ptsToStr(band0),
+        pathD: roundedPolyPathD(band0, 1.8),
+      });
+    }
+  }
+
+  // Middle equator bar (exact front-edge widths for left fixed half and right normal/flipped half)
+  const eqH = 26;
+  const fullEqW = R * 2;
+  const eqX = cx - R;
+  const shortRatio = (1 - Math.tan(THREE.MathUtils.degToRad(15))) * 0.5;
+  const longRatio = 1 - shortRatio;
+  const leftW = fullEqW * shortRatio;
+  const rightW = fullEqW * (sq1State.eqFlipped ? shortRatio : longRatio);
+  const gap = 3;
+
+  bgShapes.push({
+    type: 'rect',
+    dOrPoints: '',
+    x: eqX - 4,
+    y: eqY - eqH / 2 - 4,
+    w: leftW + gap + rightW + 8,
+    h: eqH + 8,
+    rx: 6,
+  });
+
+  const makeRectSticker = (x: number, y: number, w: number, h: number, idx: number) => {
+    const verts = [
+      new THREE.Vector2(x, y),
+      new THREE.Vector2(x + w, y),
+      new THREE.Vector2(x + w, y + h),
+      new THREE.Vector2(x, y + h),
+    ];
+    stickers.push({
+      index: idx,
+      points: ptsToStr(verts),
+      pathD: roundedPolyPathD(verts, 2.2),
+    });
+  };
+
+  // Left equator half (fixed short front edge): Blue side + Red front
+  const lSideW = leftW * 0.34 - gap / 2;
+  makeRectSticker(eqX, eqY - eqH / 2, lSideW, eqH, SQ1_EQUATOR_STICKERS.leftSide);
+  makeRectSticker(
+    eqX + lSideW + gap,
+    eqY - eqH / 2,
+    leftW - lSideW - gap,
+    eqH,
+    SQ1_EQUATOR_STICKERS.leftFront,
+  );
+
+  // Right equator half (flips on `/`): long Red/Green when normal, short Orange/Green when flipped
+  const rxStart = eqX + leftW + gap;
+  const rSideW = sq1State.eqFlipped ? rightW * 0.34 - gap / 2 : rightW * 0.24 - gap / 2;
+  const rMainW = rightW - rSideW - gap;
+  if (!sq1State.eqFlipped) {
+    makeRectSticker(rxStart, eqY - eqH / 2, rMainW, eqH, SQ1_EQUATOR_STICKERS.rightFront);
+    makeRectSticker(rxStart + rMainW + gap, eqY - eqH / 2, rSideW, eqH, SQ1_EQUATOR_STICKERS.rightSide);
+  } else {
+    makeRectSticker(rxStart, eqY - eqH / 2, rMainW, eqH, SQ1_EQUATOR_STICKERS.rightBack);
+    makeRectSticker(rxStart + rMainW + gap, eqY - eqH / 2, rSideW, eqH, SQ1_EQUATOR_STICKERS.rightSide);
+  }
+
+  // Subtle dashed slice-plane guide line on U and D layers showing whether `/` can cut cleanly
+  const sliceable = canSliceSq1(sq1State);
+  const lineColor = sliceable ? 'rgba(226,232,240,0.45)' : 'rgba(248,113,113,0.72)';
+  const rLine = R * rPeakUnit + 12;
+  const uLineA = toSvg('U', polarPt(SQ1_SEAM_DEG, rLine));
+  const uLineB = toSvg('U', polarPt(SQ1_SEAM_DEG + 180, rLine));
+  const dLineA = toSvg('D', polarPt(SQ1_SEAM_DEG, rLine));
+  const dLineB = toSvg('D', polarPt(SQ1_SEAM_DEG + 180, rLine));
+  overlayLines.push(
+    { x1: uLineA.x, y1: uLineA.y, x2: uLineB.x, y2: uLineB.y, stroke: lineColor, dashArray: '5 4' },
+    { x1: dLineA.x, y1: dLineA.y, x2: dLineB.x, y2: dLineB.y, stroke: lineColor, dashArray: '5 4' },
+  );
+
+  return {
+    viewBox: '0 0 440 612',
+    width: 440,
+    height: 612,
+    bgShapes,
+    stickers,
+    labels,
+    overlayLines,
+  };
+}
+
 export const PuzzleNet2D = forwardRef<PuzzleNet2DHandle, PuzzleNet2DProps>(
   function PuzzleNet2D(
     {
       puzzleType,
       stickers,
+      sq1State,
       onStickerClick,
       compact = false,
       lang = 'zh',
@@ -650,6 +846,7 @@ export const PuzzleNet2D = forwardRef<PuzzleNet2DHandle, PuzzleNet2DProps>(
     ref,
   ) {
     const svgRef = useRef<SVGSVGElement | null>(null);
+    const effectiveSq1State = sq1State ?? createSolvedSq1State();
 
     const netData = useMemo<NetGeometryData | null>(() => {
       switch (puzzleType) {
@@ -684,8 +881,10 @@ export const PuzzleNet2D = forwardRef<PuzzleNet2DHandle, PuzzleNet2DProps>(
           return buildPolygonCubeNet((_faceId, half) => getDino4Regions2D(half));
         case 'megaminx':
           return buildMegaminxNet();
+        case 'sq1':
+          return buildSq1Net(effectiveSq1State);
       }
-    }, [puzzleType, lang]);
+    }, [puzzleType, lang, effectiveSq1State]);
 
     useImperativeHandle(ref, () => ({
       exportPng: async (resolution: number) => {
@@ -861,6 +1060,23 @@ export const PuzzleNet2D = forwardRef<PuzzleNet2DHandle, PuzzleNet2DProps>(
             })}
           </g>
 
+          {netData.overlayLines && netData.overlayLines.length > 0 && (
+            <g pointerEvents="none">
+              {netData.overlayLines.map((ln, idx) => (
+                <line
+                  key={idx}
+                  x1={ln.x1}
+                  y1={ln.y1}
+                  x2={ln.x2}
+                  y2={ln.y2}
+                  stroke={ln.stroke}
+                  strokeWidth={2}
+                  strokeDasharray={ln.dashArray}
+                  strokeLinecap="round"
+                />
+              ))}
+            </g>
+          )}
 
         </svg>
       </div>

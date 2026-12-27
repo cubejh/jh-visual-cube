@@ -6,6 +6,10 @@ import {
   StickerState,
 } from '../types/puzzle';
 import { getPuzzleStickerMeta, StickerGeoMeta } from './puzzleBuilder';
+import {
+  generateSq1ScrambleIds,
+  SQ1_SLICE_AXIS,
+} from './sq1Model';
 
 export interface TurnMoveSpec {
   id: string;
@@ -1423,8 +1427,64 @@ export function getPuzzleMoves(puzzleType: PuzzleType): TurnMoveSpec[] {
     case 'megaminx':
       moves = buildMegaminxMoves();
       break;
+    case 'sq1':
+      moves = buildSq1Moves();
+      break;
   }
   moveCache.set(puzzleType, moves);
+  return moves;
+}
+
+function buildSq1Moves(): TurnMoveSpec[] {
+  const moves: TurnMoveSpec[] = [];
+  const yAxis = new THREE.Vector3(0, 1, 0);
+  const stepRad = Math.PI / 6; // 30° per unit
+
+  // (n,0) U-layer moves: WCA +n = CW from top = negative rotation around +Y
+  for (let u = -5; u <= 6; u++) {
+    if (u === 0) continue;
+    moves.push({
+      id: `(${u},0)`,
+      label: `(${u},0)`,
+      axis: yAxis.clone(),
+      pivot: new THREE.Vector3(0, 0, 0),
+      angle: -u * stepRad,
+      minDot: 0.2,
+      maxDot: 10,
+      quickButton: true,
+      axisKey: 'SQ1_U',
+    });
+  }
+
+  // (0,n) D-layer moves: WCA +n = CW from bottom = positive rotation around +Y
+  for (let d = -5; d <= 6; d++) {
+    if (d === 0) continue;
+    moves.push({
+      id: `(0,${d})`,
+      label: `(0,${d})`,
+      axis: yAxis.clone(),
+      pivot: new THREE.Vector3(0, 0, 0),
+      angle: d * stepRad,
+      minDot: -10,
+      maxDot: -0.2,
+      quickButton: true,
+      axisKey: 'SQ1_D',
+    });
+  }
+
+  // '/' slice move: 180° rotation of right half around SQ1_SLICE_AXIS
+  moves.push({
+    id: '/',
+    label: '/',
+    axis: SQ1_SLICE_AXIS.clone(),
+    pivot: new THREE.Vector3(0, 0, 0),
+    angle: Math.PI,
+    minDot: 0,
+    maxDot: 10,
+    quickButton: true,
+    axisKey: 'SQ1_SLASH',
+  });
+
   return moves;
 }
 
@@ -1439,7 +1499,7 @@ export interface TurnMoveGroupItem {
 
 export interface TurnMoveGroup {
   id: string;
-  columns: 2 | 3 | 4;
+  columns: 1 | 2 | 3 | 4;
   items: TurnMoveGroupItem[];
 }
 
@@ -1453,7 +1513,7 @@ export function getQuickTurnGroups(puzzleType: PuzzleType): {
 
   const makeGroup = (
     id: string,
-    columns: 2 | 3 | 4,
+    columns: 1 | 2 | 3 | 4,
     specs: { id: string; altId?: string }[],
   ): TurnMoveGroup | null => {
     const items: TurnMoveGroupItem[] = [];
@@ -1694,6 +1754,26 @@ export function getQuickTurnGroups(puzzleType: PuzzleType): {
         makeGroup('y', 2, [{ id: 'y' }, { id: "y'" }]),
         makeGroup('z', 2, [{ id: 'z' }, { id: "z'" }]),
       ]);
+      break;
+    }
+
+    case 'sq1': {
+      const uGroup = makeGroup(
+        '(n,0)',
+        4,
+        [-5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 6].map((n) => ({ id: `(${n},0)` })),
+      );
+      const dGroup = makeGroup(
+        '(0,n)',
+        4,
+        [-5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 6].map((n) => ({ id: `(0,${n})` })),
+      );
+      const sGroup = makeGroup('/', 1, [{ id: '/' }]);
+      if (uGroup) primaryGroups.push(uGroup);
+      if (dGroup) primaryGroups.push(dGroup);
+      if (sGroup) extraGroups.push(sGroup);
+      // No cube rotations for SQ1 per WCA standard
+      rotGroups = [];
       break;
     }
   }
@@ -1942,6 +2022,46 @@ export function parseAlgorithm(
   text: string,
 ): { moves: TurnMoveSpec[]; invalidTokens: string[] } {
   const allMoves = getPuzzleMoves(puzzleType);
+  if (puzzleType === 'sq1') {
+    const result: TurnMoveSpec[] = [];
+    const invalidTokens: string[] = [];
+    const byId = new Map(allMoves.map((m) => [m.id, m]));
+    // Support standard WCA SQ1 notation with or without spaces around `/`: e.g. (1,0)/(-1,-1)/(3,0)/
+    const sq1TokenRegex = /\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)|\/|\S+/g;
+    let match: RegExpExecArray | null;
+    while ((match = sq1TokenRegex.exec(text)) !== null) {
+      const raw = match[0].trim();
+      if (!raw || raw === ',') continue;
+      if (raw === '/') {
+        const slash = byId.get('/');
+        if (slash) result.push(slash);
+        continue;
+      }
+      if (match[1] !== undefined && match[2] !== undefined) {
+        const uRaw = parseInt(match[1], 10);
+        const dRaw = parseInt(match[2], 10);
+        // Normalize into [-5..6] mod 12
+        const norm = (n: number) => {
+          const r = ((n % 12) + 12) % 12;
+          return r > 6 ? r - 12 : r;
+        };
+        const u = norm(uRaw);
+        const d = norm(dRaw);
+        if (u !== 0) {
+          const mu = byId.get(`(${u},0)`);
+          if (mu) result.push(mu);
+        }
+        if (d !== 0) {
+          const md = byId.get(`(0,${d})`);
+          if (md) result.push(md);
+        }
+        continue;
+      }
+      invalidTokens.push(raw);
+    }
+    return { moves: result, invalidTokens };
+  }
+
   const byExact = new Map<string, TurnMoveSpec>();
   const byLower = new Map<string, TurnMoveSpec>();
   for (const m of allMoves) {
@@ -1983,6 +2103,13 @@ export function parseAlgorithm(
 }
 
 export function generateScrambleMoves(puzzleType: PuzzleType): TurnMoveSpec[] {
+  if (puzzleType === 'sq1') {
+    const byId = new Map(getPuzzleMoves('sq1').map((m) => [m.id, m]));
+    return generateSq1ScrambleIds(12)
+      .map((id) => byId.get(id))
+      .filter((m): m is TurnMoveSpec => Boolean(m));
+  }
+
   const quick = getPuzzleMoves(puzzleType).filter((m) => {
     if (m.isRotation) return false;
     if (puzzleType === 'pyraminx') {
@@ -2018,6 +2145,7 @@ export function generateScrambleMoves(puzzleType: PuzzleType): TurnMoveSpec[] {
     dino: 14,
     megaminx: 28,
     arrow3x3: 20,
+    sq1: 24,
   };
   const targetLen = lengthMap[puzzleType] ?? 18;
   const seq: TurnMoveSpec[] = [];

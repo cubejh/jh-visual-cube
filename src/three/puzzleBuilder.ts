@@ -4,6 +4,7 @@ import {
   ArrowDirection,
   FisherPiecePose,
   PuzzleType,
+  Sq1State,
   StickerState,
 } from '../types/puzzle';
 import {
@@ -18,6 +19,19 @@ import {
   getTriangle9SubFaces2D,
   insetPolygon,
 } from './shapeUtils';
+import {
+  createSolvedSq1State,
+  getSq1PieceTransform,
+  getSq1PlacedPieces,
+  SQ1_COLORS,
+  SQ1_EQ_LEFT_INDEX,
+  SQ1_EQ_RIGHT_INDEX,
+  SQ1_EQUATOR_STICKERS,
+  SQ1_HALF_SIZE,
+  SQ1_LAYER_HEIGHT,
+  SQ1_PIECES,
+  SQ1_SLICE_AXIS,
+} from './sq1Model';
 
 export interface StickerGeoMeta {
   index: number;
@@ -42,12 +56,18 @@ export interface FisherPieceGroupRef {
   initB: -1 | 0 | 1;
 }
 
+export interface Sq1PieceGroupRef {
+  pieceId: number; // 0..15 pieces, 16 = eqLeft, 17 = eqRight
+  group: THREE.Group;
+}
+
 export interface BuiltPuzzle {
   group: THREE.Group;
   stickerMeshes: THREE.Mesh[];
   stickerMeta: StickerGeoMeta[];
   movablePieces: MovablePiece[];
   fisherPieceGroups?: FisherPieceGroupRef[];
+  sq1PieceGroups?: Sq1PieceGroupRef[];
   dispose: () => void;
 }
 
@@ -2048,10 +2068,373 @@ function buildMegaminx(
   return { group, stickerMeshes, stickerMeta, movablePieces };
 }
 
+const _sq1SliceFlipQ = new THREE.Quaternion().setFromAxisAngle(SQ1_SLICE_AXIS, Math.PI);
+
+export function applySq1StateToBuilt(
+  sq1PieceGroups: Sq1PieceGroupRef[],
+  state: Sq1State,
+): void {
+  const placedList = getSq1PlacedPieces(state);
+  const byId = new Map<number, THREE.Group>();
+  for (const ref of sq1PieceGroups) {
+    byId.set(ref.pieceId, ref.group);
+  }
+  for (const placed of placedList) {
+    const grp = byId.get(placed.def.id);
+    if (!grp) continue;
+    const t = getSq1PieceTransform(placed);
+    grp.position.copy(t.position);
+    grp.quaternion.copy(t.quaternion);
+  }
+  const eqLeft = byId.get(SQ1_EQ_LEFT_INDEX);
+  if (eqLeft) {
+    eqLeft.position.set(0, 0, 0);
+    eqLeft.quaternion.identity();
+  }
+  const eqRight = byId.get(SQ1_EQ_RIGHT_INDEX);
+  if (eqRight) {
+    eqRight.position.set(0, 0, 0);
+    if (state.eqFlipped) {
+      eqRight.quaternion.copy(_sq1SliceFlipQ);
+    } else {
+      eqRight.quaternion.identity();
+    }
+  }
+}
+
+function buildSq1(
+  stickers: StickerState[],
+  geos: THREE.BufferGeometry[],
+  mats: THREE.Material[],
+  initialState?: Sq1State,
+): {
+  group: THREE.Group;
+  stickerMeshes: THREE.Mesh[];
+  stickerMeta: StickerGeoMeta[];
+  movablePieces: MovablePiece[];
+  sq1PieceGroups: Sq1PieceGroupRef[];
+} {
+  const group = new THREE.Group();
+  const stickerMeshes: THREE.Mesh[] = [];
+  const stickerMeta: StickerGeoMeta[] = [];
+  const movablePieces: MovablePiece[] = [];
+  const sq1PieceGroups: Sq1PieceGroupRef[] = [];
+
+  const bodyMat = createBodyMaterial();
+  mats.push(bodyMat);
+
+  const H = SQ1_HALF_SIZE;
+  const h = SQ1_LAYER_HEIGHT;
+  const halfH = h / 2;
+  const gap = 0.014;
+  const T = Math.tan(THREE.MathUtils.degToRad(15));
+  const stickerInset = 0.068;
+  const stickerDepth = 0.008;
+  const stickerBevelT = 0.003;
+  const stickerBevelS = 0.004;
+
+  // Helper: extrude a horizontal XZ polygon vertically centered around y = 0
+  const makeVerticalExtrude = (
+    xzPts: THREE.Vector2[],
+    thickness: number,
+    bevel = 0.01,
+  ): THREE.BufferGeometry => {
+    // Shape uses (x, -z) so rotateX(-PI/2) maps (x, -z, +ext) -> (x, +ext, +z)
+    const shapePts = xzPts.map((p) => new THREE.Vector2(p.x, -p.y));
+    const shape = new THREE.Shape();
+    shape.moveTo(shapePts[0].x, shapePts[0].y);
+    for (let i = 1; i < shapePts.length; i++) {
+      shape.lineTo(shapePts[i].x, shapePts[i].y);
+    }
+    shape.closePath();
+    const g = new THREE.ExtrudeGeometry(shape, {
+      depth: thickness - bevel * 2,
+      bevelEnabled: bevel > 0,
+      bevelThickness: bevel,
+      bevelSize: bevel,
+      bevelSegments: 2,
+    });
+    g.rotateX(-Math.PI / 2);
+    g.translate(0, -(thickness - bevel * 2) / 2, 0);
+    g.computeVertexNormals();
+    geos.push(g);
+    return g;
+  };
+
+  // Helper: make a flat horizontal raised sticker on top (+halfH) or bottom (-halfH)
+  const makeHorizSticker = (
+    xzPts: THREE.Vector2[],
+    isTop: boolean,
+    stickerIdx: number,
+    fallbackColor: string,
+    parentGroup: THREE.Group,
+    faceId: string,
+  ) => {
+    // insetPolygon expects CCW/CW 2D polygon; works cleanly in (x, -z) shape plane
+    const shapePts = xzPts.map((p) => new THREE.Vector2(p.x, -p.y));
+    const insetPts = insetPolygon(shapePts, stickerInset);
+    const shape = createRoundedPolygonShape(insetPts, 0.032);
+    const g = new THREE.ExtrudeGeometry(shape, {
+      depth: stickerDepth,
+      bevelEnabled: true,
+      bevelThickness: stickerBevelT,
+      bevelSize: stickerBevelS,
+      bevelSegments: 2,
+    });
+    g.rotateX(-Math.PI / 2);
+    // Position so bottom bevel seats flush on body top (+halfH) or bottom (-halfH)
+    if (isTop) {
+      g.translate(0, halfH - gap / 2, 0);
+    } else {
+      g.translate(0, -halfH + gap / 2 - stickerDepth, 0);
+    }
+    g.computeVertexNormals();
+    geos.push(g);
+
+    const st = stickers[stickerIdx] ?? { color: fallbackColor, opacity: 1 };
+    const mat = createStickerMaterial(st);
+    mats.push(mat);
+    const mesh = new THREE.Mesh(g, mat);
+    mesh.userData = { stickerIndex: stickerIdx, faceId, baseOpacity: st.opacity };
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.renderOrder = 1;
+    parentGroup.add(mesh);
+
+    const center = new THREE.Vector3();
+    for (const p of xzPts) center.x += p.x, center.z += p.y;
+    center.divideScalar(xzPts.length);
+    center.y = isTop ? halfH : -halfH;
+
+    stickerMeshes[stickerIdx] = mesh;
+    stickerMeta[stickerIdx] = {
+      index: stickerIdx,
+      faceId,
+      center,
+      normal: new THREE.Vector3(0, isTop ? 1 : -1, 0),
+      right: new THREE.Vector3(1, 0, 0),
+      up: new THREE.Vector3(0, 0, isTop ? -1 : 1),
+    };
+  };
+
+  // Helper: make a vertical side sticker spanning segment A -> B in XZ plane
+  const makeSideSticker = (
+    a: THREE.Vector2,
+    b: THREE.Vector2,
+    stickerIdx: number,
+    fallbackColor: string,
+    parentGroup: THREE.Group,
+    faceId: string,
+    sideHeight = h - gap,
+  ) => {
+    const midX = (a.x + b.x) * 0.5;
+    const midZ = (a.y + b.y) * 0.5;
+    const dx = b.x - a.x;
+    const dz = b.y - a.y;
+    const segLen = Math.hypot(dx, dz);
+    const w = Math.max(0.06, segLen - stickerInset * 1.9);
+    const sh = Math.max(0.06, sideHeight - stickerInset * 1.7);
+
+    // Outward unit normal in XZ plane perpendicular to A->B
+    let nx = -dz / segLen;
+    let nz = dx / segLen;
+    if (nx * midX + nz * midZ < 0) {
+      nx = -nx;
+      nz = -nz;
+    }
+
+    const rw = w * 0.5;
+    const rh = sh * 0.5;
+    const rr = Math.min(0.032, rw * 0.35, rh * 0.35);
+    const shape = new THREE.Shape();
+    shape.moveTo(-rw + rr, -rh);
+    shape.lineTo(rw - rr, -rh);
+    shape.quadraticCurveTo(rw, -rh, rw, -rh + rr);
+    shape.lineTo(rw, rh - rr);
+    shape.quadraticCurveTo(rw, rh, rw - rr, rh);
+    shape.lineTo(-rw + rr, rh);
+    shape.quadraticCurveTo(-rw, rh, -rw, rh - rr);
+    shape.lineTo(-rw, -rh + rr);
+    shape.quadraticCurveTo(-rw, -rh, -rw + rr, -rh);
+    const g = new THREE.ExtrudeGeometry(shape, {
+      depth: stickerDepth,
+      bevelEnabled: true,
+      bevelThickness: stickerBevelT,
+      bevelSize: stickerBevelS,
+      bevelSegments: 2,
+    });
+    geos.push(g);
+
+    const st = stickers[stickerIdx] ?? { color: fallbackColor, opacity: 1 };
+    const mat = createStickerMaterial(st);
+    mats.push(mat);
+    const mesh = new THREE.Mesh(g, mat);
+    mesh.position.set(midX + nx * 0.001, 0, midZ + nz * 0.001);
+    const angleY = Math.atan2(nx, nz);
+    mesh.rotation.y = angleY;
+    mesh.userData = { stickerIndex: stickerIdx, faceId, baseOpacity: st.opacity };
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.renderOrder = 1;
+    parentGroup.add(mesh);
+
+    stickerMeshes[stickerIdx] = mesh;
+    stickerMeta[stickerIdx] = {
+      index: stickerIdx,
+      faceId,
+      center: new THREE.Vector3(midX, 0, midZ),
+      normal: new THREE.Vector3(nx, 0, nz),
+      right: new THREE.Vector3(Math.cos(angleY), 0, -Math.sin(angleY)),
+      up: new THREE.Vector3(0, 1, 0),
+    };
+  };
+
+  // Helper: rotate a 2D XZ vector around +Y by rad (x = sin, z = cos)
+  const rotXZ = (v: THREE.Vector2, rad: number) => {
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    return new THREE.Vector2(v.x * c + v.y * s, -v.x * s + v.y * c);
+  };
+
+  // Canonical Corner XZ vertices (centered at α = 0°, derived by rotating solved UFR by -45°)
+  const cO = new THREE.Vector2(0, 0);
+  const cP0 = rotXZ(new THREE.Vector2(H * T, H), THREE.MathUtils.degToRad(-45));
+  const cTip = rotXZ(new THREE.Vector2(H, H), THREE.MathUtils.degToRad(-45));
+  const cP1 = rotXZ(new THREE.Vector2(H, H * T), THREE.MathUtils.degToRad(-45));
+  const cornerVerts = [cO, cP0, cTip, cP1];
+
+  // Canonical Edge XZ vertices (centered at α = 0°, spanning -15°..+15°)
+  const eO = new THREE.Vector2(0, 0);
+  const eP0 = new THREE.Vector2(-H * T, H);
+  const eP1 = new THREE.Vector2(H * T, H);
+  const edgeVerts = [eO, eP0, eP1];
+
+  const shrinkTowardOrigin = (pts: THREE.Vector2[], factor = 0.99, radialGap = 0.012) => {
+    const c = new THREE.Vector2();
+    for (const p of pts) c.add(p);
+    c.divideScalar(pts.length);
+    return pts.map((p) => {
+      const dir = p.clone().sub(c);
+      const len = dir.length();
+      if (len < 1e-4) return p.clone();
+      return c.clone().addScaledVector(dir, Math.max(0.2, (len - radialGap) / len) * factor);
+    });
+  };
+
+  // Shared body geometries for Corner & Edge
+  const cornerBodyGeo = makeVerticalExtrude(shrinkTowardOrigin(cornerVerts, 1, 0.018), h - gap, 0.012);
+  const edgeBodyGeo = makeVerticalExtrude(shrinkTowardOrigin(edgeVerts, 1, 0.018), h - gap, 0.012);
+
+  // Build 16 physical pieces (8 corners + 8 edges)
+  for (const def of SQ1_PIECES) {
+    const pGroup = new THREE.Group();
+    const isTop = def.origLayer === 'U';
+    const bodyMesh = new THREE.Mesh(
+      def.type === 'C' ? cornerBodyGeo : edgeBodyGeo,
+      bodyMat,
+    );
+    bodyMesh.castShadow = true;
+    bodyMesh.receiveShadow = true;
+    bodyMesh.userData.isBody = true;
+    pGroup.add(bodyMesh);
+
+    if (def.type === 'C') {
+      makeHorizSticker(
+        cornerVerts,
+        isTop,
+        def.topSticker,
+        def.topColor,
+        pGroup,
+        isTop ? 'U' : 'D',
+      );
+      makeSideSticker(
+        cP0,
+        cTip,
+        def.sideStickers[0],
+        def.sideColors[0],
+        pGroup,
+        'F',
+      );
+      makeSideSticker(
+        cTip,
+        cP1,
+        def.sideStickers[1],
+        def.sideColors[1],
+        pGroup,
+        'R',
+      );
+    } else {
+      makeHorizSticker(
+        edgeVerts,
+        isTop,
+        def.topSticker,
+        def.topColor,
+        pGroup,
+        isTop ? 'U' : 'D',
+      );
+      makeSideSticker(
+        eP0,
+        eP1,
+        def.sideStickers[0],
+        def.sideColors[0],
+        pGroup,
+        'F',
+      );
+    }
+
+    group.add(pGroup);
+    sq1PieceGroups.push({ pieceId: def.id, group: pGroup });
+  }
+
+  // Equator halves (exact cut along -15° / 165° slice plane)
+  const P345 = new THREE.Vector2(-H * T, H);
+  const P165 = new THREE.Vector2(H * T, -H);
+  const FL = new THREE.Vector2(-H, H);
+  const BL = new THREE.Vector2(-H, -H);
+  const FR = new THREE.Vector2(H, H);
+  const BR = new THREE.Vector2(H, -H);
+
+  // Left Equator (fixed — SHORT edge on Red front face)
+  const eqLeftVerts = [P165, BL, FL, P345];
+  const eqLeftBodyGeo = makeVerticalExtrude(shrinkTowardOrigin(eqLeftVerts, 1, 0.018), h - gap, 0.012);
+  const eqLeftGroup = new THREE.Group();
+  const eqLeftBody = new THREE.Mesh(eqLeftBodyGeo, bodyMat);
+  eqLeftBody.castShadow = true;
+  eqLeftBody.receiveShadow = true;
+  eqLeftBody.userData.isBody = true;
+  eqLeftGroup.add(eqLeftBody);
+  makeSideSticker(FL, P345, SQ1_EQUATOR_STICKERS.leftFront, SQ1_COLORS.F, eqLeftGroup, 'F');
+  makeSideSticker(BL, FL, SQ1_EQUATOR_STICKERS.leftSide, SQ1_COLORS.L, eqLeftGroup, 'L');
+  makeSideSticker(P165, BL, SQ1_EQUATOR_STICKERS.leftBack, SQ1_COLORS.B, eqLeftGroup, 'B');
+  group.add(eqLeftGroup);
+  sq1PieceGroups.push({ pieceId: SQ1_EQ_LEFT_INDEX, group: eqLeftGroup });
+
+  // Right Equator (flips 180° around SQ1_SLICE_AXIS on odd `/` — LONG edge on Red front face)
+  const eqRightVerts = [P345, FR, BR, P165];
+  const eqRightBodyGeo = makeVerticalExtrude(shrinkTowardOrigin(eqRightVerts, 1, 0.018), h - gap, 0.012);
+  const eqRightGroup = new THREE.Group();
+  const eqRightBody = new THREE.Mesh(eqRightBodyGeo, bodyMat);
+  eqRightBody.castShadow = true;
+  eqRightBody.receiveShadow = true;
+  eqRightBody.userData.isBody = true;
+  eqRightGroup.add(eqRightBody);
+  makeSideSticker(P345, FR, SQ1_EQUATOR_STICKERS.rightFront, SQ1_COLORS.F, eqRightGroup, 'F');
+  makeSideSticker(FR, BR, SQ1_EQUATOR_STICKERS.rightSide, SQ1_COLORS.R, eqRightGroup, 'R');
+  makeSideSticker(BR, P165, SQ1_EQUATOR_STICKERS.rightBack, SQ1_COLORS.B, eqRightGroup, 'B');
+  group.add(eqRightGroup);
+  sq1PieceGroups.push({ pieceId: SQ1_EQ_RIGHT_INDEX, group: eqRightGroup });
+
+  // Apply initial or solved state
+  applySq1StateToBuilt(sq1PieceGroups, initialState ?? createSolvedSq1State());
+
+  return { group, stickerMeshes, stickerMeta, movablePieces, sq1PieceGroups };
+}
+
 export function buildPuzzleModel(
   puzzleType: PuzzleType,
   stickers: StickerState[],
   fisherPoses?: FisherPiecePose[],
+  sq1State?: Sq1State,
 ): BuiltPuzzle {
   const geometriesToDispose: THREE.BufferGeometry[] = [];
   const materialsToDispose: THREE.Material[] = [];
@@ -2062,6 +2445,7 @@ export function buildPuzzleModel(
     stickerMeta: StickerGeoMeta[];
     movablePieces: MovablePiece[];
     fisherPieceGroups?: FisherPieceGroupRef[];
+    sq1PieceGroups?: Sq1PieceGroupRef[];
   };
 
   switch (puzzleType) {
@@ -2118,6 +2502,9 @@ export function buildPuzzleModel(
     case 'megaminx':
       built = buildMegaminx(stickers, geometriesToDispose, materialsToDispose);
       break;
+    case 'sq1':
+      built = buildSq1(stickers, geometriesToDispose, materialsToDispose, sq1State);
+      break;
   }
 
   const dispose = () => {
@@ -2138,6 +2525,7 @@ export function buildPuzzleModel(
     stickerMeta: built.stickerMeta,
     movablePieces: built.movablePieces,
     fisherPieceGroups: built.fisherPieceGroups,
+    sq1PieceGroups: built.sq1PieceGroups,
     dispose,
   };
 }

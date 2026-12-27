@@ -14,7 +14,8 @@ export type PuzzleType =
   | 'fisher'
   | 'arrow3x3'
   | 'dino'
-  | 'megaminx';
+  | 'megaminx'
+  | 'sq1';
 
 export type Lang = 'zh' | 'en';
 
@@ -25,7 +26,7 @@ export type BackdropMode = 'studio-dark' | 'studio-light' | 'checker-dark' | 'ch
 export type CameraPreset = 'iso-ufr' | 'iso-ubl' | 'top-oll' | 'front' | 'bottom' | 'reset';
 
 export interface CameraAngles {
-  x: number; // pitch (-89..89)
+  x: number; // pitch (-180..180)
   y: number; // yaw (-180..180)
   z: number; // roll (-180..180)
 }
@@ -68,6 +69,15 @@ export interface FisherPiecePose {
   y: -1 | 0 | 1;
   b: -1 | 0 | 1;
   quat: [number, number, number, number];
+}
+
+export interface Sq1State {
+  /** 12 slots on U layer starting from seam -15° (345°), increasing angle (slots 0..5 = right half, 6..11 = left half) */
+  u: number[];
+  /** 12 slots on D layer starting from seam -15° (345°), increasing angle (slots 0..5 = right half, 6..11 = left half) */
+  d: number[];
+  /** Whether the right middle equator half is flipped 180° (odd number of / moves) */
+  eqFlipped: boolean;
 }
 
 export interface PuzzleDefinition {

@@ -44,16 +44,34 @@ import {
   TurnMoveSpec,
 } from './three/puzzleMoves';
 import {
+  applySq1MoveId,
+  canSliceSq1,
+  createSolvedSq1State,
+  parseSq1MoveId,
+} from './three/sq1Model';
+import {
   BackdropMode,
   CameraAngles,
   CameraPreset,
   FisherPiecePose,
   Lang,
   PuzzleType,
+  Sq1State,
   StickerState,
   ToolMode,
   ViewMode,
 } from './types/puzzle';
+
+function invertSq1MoveId(id: string): string {
+  if (id === '/') return '/';
+  const parsed = parseSq1MoveId(id);
+  if (!parsed || parsed.type !== 'twist') return id;
+  const norm = (n: number) => {
+    const r = ((n % 12) + 12) % 12;
+    return r > 6 ? r - 12 : r;
+  };
+  return `(${norm(-parsed.u)},${norm(-parsed.d)})`;
+}
 
 const STANDARD_6_HEX_SET = new Set(
   STANDARD_6_PALETTE.map((c) => c.hex.toUpperCase()),
@@ -120,8 +138,8 @@ export default function App() {
   });
 
   type UndoEntry =
-    | { kind: 'snapshot'; stickers: StickerState[]; fisherPoses?: FisherPiecePose[] }
-    | { kind: 'turn'; move: TurnMoveSpec; stickers: StickerState[]; fisherPoses?: FisherPiecePose[] };
+    | { kind: 'snapshot'; stickers: StickerState[]; fisherPoses?: FisherPiecePose[]; sq1State?: Sq1State }
+    | { kind: 'turn'; move: TurnMoveSpec; stickers: StickerState[]; fisherPoses?: FisherPiecePose[]; sq1State?: Sq1State };
 
   const [undoStacks, setUndoStacks] = useState<
     Record<PuzzleType, UndoEntry[]>
@@ -137,6 +155,11 @@ export default function App() {
     createInitialFisherPoses(),
   );
   const fisherUndoRef = useRef<FisherPiecePose[][]>([]);
+  const [sq1State, setSq1State] = useState<Sq1State>(() =>
+    createSolvedSq1State(),
+  );
+  const sq1StateRef = useRef<Sq1State>(sq1State);
+  const prevSq1StateRef = useRef<Sq1State>(sq1State);
   const pendingUndoTurnsRef = useRef<number>(0);
   const pendingUndoPuzzleRef = useRef<PuzzleType | null>(null);
   const undoStacksRef = useRef(undoStacks);
@@ -171,22 +194,21 @@ export default function App() {
   const [presetMenuOpen, setPresetMenuOpen] = useState<boolean>(false);
   const [algInput, setAlgInput] = useState<string>('');
   const [exportRes, setExportRes] = useState<number>(2048);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const viewport3DRef = useRef<PuzzleViewport3DHandle | null>(null);
   const net2DRef = useRef<PuzzleNet2DHandle | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
 
   const definition = PUZZLE_DEFINITIONS[puzzleType];
   const activeStickers = puzzleStickers[puzzleType];
   const isNetSupported = puzzleType !== 'fisher';
+  const sq1CanSlice = useMemo(() => canSliceSq1(sq1State), [sq1State]);
   const isColoringMode =
     toolMode === 'paint' || toolMode === 'eyedropper' || toolMode === 'eraser';
 
-  const showToast = useCallback((msg: string) => {
-    setToastMsg(msg);
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 2000);
+  const handleSq1StateChange = useCallback((next: Sq1State) => {
+    prevSq1StateRef.current = sq1StateRef.current;
+    sq1StateRef.current = next;
+    setSq1State(next);
   }, []);
 
   const toggleSidebar = useCallback((forceCollapsed?: boolean) => {
@@ -215,15 +237,22 @@ export default function App() {
       targetPuzzle: PuzzleType,
       next: StickerState[],
       nextFisherPoses?: FisherPiecePose[],
+      nextSq1State?: Sq1State,
     ) => {
       const currentFisher = targetPuzzle === 'fisher' ? fisherPoses : undefined;
+      const currentSq1 = targetPuzzle === 'sq1' ? sq1StateRef.current : undefined;
       setPuzzleStickers((prev) => {
         const current = prev[targetPuzzle];
         setUndoStacks((u) => ({
           ...u,
           [targetPuzzle]: [
             ...u[targetPuzzle].slice(-29),
-            { kind: 'snapshot', stickers: current, fisherPoses: currentFisher },
+            {
+              kind: 'snapshot',
+              stickers: current,
+              fisherPoses: currentFisher,
+              sq1State: currentSq1,
+            },
           ],
         }));
         return { ...prev, [targetPuzzle]: next };
@@ -233,6 +262,11 @@ export default function App() {
           fisherUndoRef.current = [...fisherUndoRef.current.slice(-29), prevP];
           return nextFisherPoses ?? prevP;
         });
+      }
+      if (targetPuzzle === 'sq1' && nextSq1State) {
+        prevSq1StateRef.current = sq1StateRef.current;
+        sq1StateRef.current = nextSq1State;
+        setSq1State(nextSq1State);
       }
     },
     [fisherPoses],
@@ -250,6 +284,10 @@ export default function App() {
     if (entry.kind === 'turn' && viewMode !== 'net') {
       const inverseMove: TurnMoveSpec = {
         ...entry.move,
+        id:
+          puzzleType === 'sq1'
+            ? invertSq1MoveId(entry.move.id)
+            : entry.move.id,
         axis: entry.move.axis.clone(),
         pivot: entry.move.pivot.clone(),
         angle: -entry.move.angle,
@@ -271,6 +309,11 @@ export default function App() {
         setFisherPoses(prevPose);
       }
     }
+    if (puzzleType === 'sq1' && entry.sq1State) {
+      prevSq1StateRef.current = sq1StateRef.current;
+      sq1StateRef.current = entry.sq1State;
+      setSq1State(entry.sq1State);
+    }
   }, [puzzleType, viewMode]);
 
   const handleStickerClick = useCallback(
@@ -286,11 +329,6 @@ export default function App() {
       if (isSecondaryAction || toolMode === 'eyedropper') {
         setBrushColor(clicked.color);
         setToolMode('paint');
-        showToast(
-          isZh
-            ? `已吸取 ${clicked.color.toUpperCase()}`
-            : `Picked ${clicked.color.toUpperCase()}`,
-        );
         return;
       }
 
@@ -330,8 +368,6 @@ export default function App() {
       toolMode,
       brushColor,
       commitStickers,
-      showToast,
-      isZh,
     ],
   );
 
@@ -345,6 +381,24 @@ export default function App() {
         if (pendingUndoTurnsRef.current === 0) {
           pendingUndoPuzzleRef.current = null;
         }
+      }
+
+      if (puzzleType === 'sq1') {
+        if (!isUndoTurn) {
+          const prevSq1 = prevSq1StateRef.current;
+          setPuzzleStickers((prev) => {
+            const current = prev[puzzleType];
+            setUndoStacks((u) => ({
+              ...u,
+              [puzzleType]: [
+                ...u[puzzleType].slice(-29),
+                { kind: 'turn', move, stickers: current, sq1State: prevSq1 },
+              ],
+            }));
+            return prev;
+          });
+        }
+        return;
       }
 
       if (puzzleType === 'fisher') {
@@ -390,6 +444,23 @@ export default function App() {
     (moves: TurnMoveSpec[], durationPerMove = 165) => {
       if (moves.length === 0) return;
       if (viewMode === 'net') {
+        if (puzzleType === 'sq1') {
+          let nextSq1 = sq1StateRef.current;
+          for (const m of moves) {
+            const applied = applySq1MoveId(nextSq1, m.id);
+            if (!applied) break;
+            nextSq1 = applied;
+          }
+          if (nextSq1 !== sq1StateRef.current) {
+            commitStickers(
+              puzzleType,
+              puzzleStickers[puzzleType],
+              undefined,
+              nextSq1,
+            );
+          }
+          return;
+        }
         if (puzzleType === 'fisher') {
           let nextP = fisherPoses;
           for (const m of moves) {
@@ -409,25 +480,27 @@ export default function App() {
         viewport3DRef.current?.enqueueTurn(m, durationPerMove);
       }
     },
-    [viewMode, puzzleStickers, fisherPoses, puzzleType, commitStickers],
+    [
+      viewMode,
+      puzzleStickers,
+      fisherPoses,
+      puzzleType,
+      commitStickers,
+    ],
   );
 
   const handleExecuteAlgorithm = useCallback(() => {
     const parsed = parseAlgorithm(puzzleType, algInput);
-    if (parsed.moves.length === 0) {
-      showToast(isZh ? '找不到對應的轉動代號' : 'No matching move notation');
-      return;
-    }
+    if (parsed.moves.length === 0) return;
     const speed = parsed.moves.length > 5 ? 110 : 160;
     handleRunMoves(parsed.moves, speed);
-  }, [puzzleType, algInput, handleRunMoves, showToast, isZh]);
+  }, [puzzleType, algInput, handleRunMoves]);
 
   const handleScramble = useCallback(() => {
     viewport3DRef.current?.clearTurnQueue();
     const seq = generateScrambleMoves(puzzleType);
     handleRunMoves(seq, viewMode === 'net' ? 0 : 85);
-    showToast(isZh ? '已隨機打亂' : 'Scrambled');
-  }, [puzzleType, viewMode, handleRunMoves, showToast, isZh]);
+  }, [puzzleType, viewMode, handleRunMoves]);
 
   const getPresetLabel = useCallback(
     (presetId: string, zhLabel: string) =>
@@ -445,12 +518,9 @@ export default function App() {
       puzzleType,
       preset.buildStickers(),
       puzzleType === 'fisher' ? createInitialFisherPoses() : undefined,
+      puzzleType === 'sq1' ? createSolvedSq1State() : undefined,
     );
     setPresetMenuOpen(false);
-    if (presetId !== 'solved') {
-      const label = getPresetLabel(preset.id, preset.label);
-      showToast(isZh ? `已套用「${label}」` : `Applied "${label}"`);
-    }
   };
 
   const handleSwitchView = (nextView: ViewMode) => {
@@ -514,10 +584,7 @@ export default function App() {
       dataUrl = viewport3DRef.current?.exportPng(exportRes) ?? null;
     }
 
-    if (!dataUrl) {
-      showToast(isZh ? '匯出失敗' : 'Export failed');
-      return;
-    }
+    if (!dataUrl) return;
 
     const link = document.createElement('a');
     link.download = `jh-visual-cube-${puzzleType}-${viewMode}-${exportRes}px.png`;
@@ -525,7 +592,6 @@ export default function App() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    showToast(isZh ? '已匯出 PNG' : 'PNG exported');
   };
 
   useEffect(() => {
@@ -576,7 +642,9 @@ export default function App() {
         ? 'grid-cols-4'
         : grp.columns === 3
           ? 'grid-cols-3'
-          : 'grid-cols-2';
+          : grp.columns === 1
+            ? 'grid-cols-1'
+            : 'grid-cols-2';
     return (
       <div
         key={grp.id}
@@ -585,30 +653,41 @@ export default function App() {
         <div className={`grid ${colClass} gap-1`}>
           {grp.items.map((item) => {
             const { move, altMove } = item;
+            const isSlashBlocked =
+              puzzleType === 'sq1' && move.id === '/' && !sq1CanSlice;
             return (
               <button
                 key={move.id}
                 type="button"
+                disabled={isSlashBlocked}
+                aria-disabled={isSlashBlocked}
                 onClick={(e) => {
+                  if (isSlashBlocked) return;
                   const chosen = e.shiftKey && altMove ? altMove : move;
                   handleRunMoves([chosen], 165);
                 }}
                 onContextMenu={(e) => {
-                  if (!altMove) return;
+                  if (!altMove || isSlashBlocked) return;
                   e.preventDefault();
                   handleRunMoves([altMove], 165);
                 }}
                 title={
-                  altMove
+                  isSlashBlocked
                     ? isZh
-                      ? `${move.label}（右鍵或 Shift+${move.label} 為 ${altMove.label}）`
-                      : `${move.label} (Right-click or Shift+${move.label} for ${altMove.label})`
-                    : move.label
+                      ? '目前位置無法切下 (/)'
+                      : 'Cannot slice (/) from current alignment'
+                    : altMove
+                      ? isZh
+                        ? `${move.label}（右鍵或 Shift+${move.label} 為 ${altMove.label}）`
+                        : `${move.label} (Right-click or Shift+${move.label} for ${altMove.label})`
+                      : move.label
                 }
-                className={`h-8 rounded font-mono text-xs font-medium transition-colors cursor-pointer flex items-center justify-center ${
-                  isRotation
-                    ? 'bg-[#1a1e25] hover:bg-neutral-700 text-neutral-300 hover:text-white'
-                    : 'bg-[#181b21] hover:bg-neutral-700 text-neutral-100'
+                className={`h-8 rounded font-mono text-xs font-medium transition-colors flex items-center justify-center ${
+                  isSlashBlocked
+                    ? 'bg-[#14171c] text-neutral-600 opacity-45 cursor-not-allowed'
+                    : isRotation
+                      ? 'bg-[#1a1e25] hover:bg-neutral-700 text-neutral-300 hover:text-white cursor-pointer'
+                      : 'bg-[#181b21] hover:bg-neutral-700 text-neutral-100 cursor-pointer'
                 }`}
               >
                 {move.label}
@@ -659,6 +738,12 @@ export default function App() {
                   setFisherPoses(createInitialFisherPoses());
                   fisherUndoRef.current = [];
                 }
+                if (puzzleType === 'sq1' || nextId === 'sq1') {
+                  const resetSq1 = createSolvedSq1State();
+                  prevSq1StateRef.current = resetSq1;
+                  sq1StateRef.current = resetSq1;
+                  setSq1State(resetSq1);
+                }
                 setPuzzleType(nextId);
                 if (nextId === 'fisher' && viewMode === 'net') {
                   setViewMode('3d');
@@ -676,9 +761,10 @@ export default function App() {
               >
                 {grp.items.map((id) => {
                   const p = PUZZLE_DEFINITIONS[id];
-                  const optionText = isZh
-                    ? `${p.name} (${p.englishName})`
-                    : p.englishName;
+                  const optionText =
+                    isZh && p.name !== p.englishName
+                      ? `${p.name} (${p.englishName})`
+                      : p.englishName;
                   return (
                     <option
                       key={id}
@@ -929,7 +1015,11 @@ export default function App() {
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-1.5">
+                  <div
+                    className={`grid gap-1.5 ${
+                      puzzleType === 'sq1' ? 'grid-cols-1' : 'grid-cols-2'
+                    }`}
+                  >
                     {turnGroups.primaryGroups.map((grp) =>
                       renderTurnGroupCard(grp, false),
                     )}
@@ -1336,6 +1426,7 @@ export default function App() {
               ref={net2DRef}
               puzzleType={puzzleType}
               stickers={activeStickers}
+              sq1State={puzzleType === 'sq1' ? sq1State : undefined}
               onStickerClick={handleStickerClick}
               lang={lang}
               puzzleOpacity={puzzleOpacity}
@@ -1346,12 +1437,14 @@ export default function App() {
               puzzleType={puzzleType}
               stickers={activeStickers}
               fisherPoses={puzzleType === 'fisher' ? fisherPoses : undefined}
+              sq1State={puzzleType === 'sq1' ? sq1State : undefined}
               toolMode={toolMode}
               dragPaintMode={dragPaintMode}
               lightingEnabled={lightingEnabled}
               puzzleOpacity={puzzleOpacity}
               onStickerClick={handleStickerClick}
               onTurnCommit={handleTurnCommit}
+              onSq1StateChange={handleSq1StateChange}
               onCameraAnglesChange={setCameraAngles}
             />
           )}
@@ -1399,6 +1492,7 @@ export default function App() {
                         lang={lang}
                         puzzleType={puzzleType}
                         stickers={activeStickers}
+                        sq1State={puzzleType === 'sq1' ? sq1State : undefined}
                         onStickerClick={handleStickerClick}
                         puzzleOpacity={puzzleOpacity}
                       />
@@ -1425,11 +1519,6 @@ export default function App() {
             </div>
           )}
 
-          {toastMsg && (
-            <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 px-3 py-1.5 rounded-md bg-[#16191e] border border-white/15 text-xs text-neutral-100 whitespace-nowrap">
-              {toastMsg}
-            </div>
-          )}
         </main>
       </div>
 
@@ -1441,7 +1530,6 @@ export default function App() {
         onApplyStickers={(next) => {
           commitStickers(puzzleType, next);
           setTextModalOpen(false);
-          showToast(isZh ? '已套用文字配色' : 'Notation applied');
         }}
         onClose={() => setTextModalOpen(false)}
       />

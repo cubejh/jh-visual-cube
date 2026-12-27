@@ -4,6 +4,10 @@ import {
   PuzzleType,
   StickerState,
 } from '../types/puzzle';
+import {
+  buildSolvedSq1Stickers,
+  SQ1_TOTAL_STICKERS,
+} from '../three/sq1Model';
 
 export const GRAY_MASK_COLOR: PaletteColor = {
   id: 'gray',
@@ -665,6 +669,37 @@ export const PUZZLE_DEFINITIONS: Record<PuzzleType, PuzzleDefinition> = {
       },
     ],
   },
+  sq1: {
+    id: 'sq1',
+    category: 'shape-mod',
+    name: 'SQ1',
+    shortName: 'SQ1',
+    englishName: 'SQ1',
+    stickerCount: SQ1_TOTAL_STICKERS,
+    faces: [
+      { id: 'U', label: 'U', defaultColorCode: 'Y', stickerCount: 8 },
+      { id: 'F', label: 'F', defaultColorCode: 'R', stickerCount: 8 },
+      { id: 'R', label: 'R', defaultColorCode: 'G', stickerCount: 8 },
+      { id: 'B', label: 'B', defaultColorCode: 'O', stickerCount: 8 },
+      { id: 'L', label: 'L', defaultColorCode: 'B', stickerCount: 8 },
+      { id: 'D', label: 'D', defaultColorCode: 'W', stickerCount: 6 },
+    ],
+    officialPalette: STANDARD_6_PALETTE,
+    presets: [
+      {
+        id: 'solved',
+        label: '已還原',
+        description: '標準六色立方體狀態',
+        buildStickers: () => buildSolvedSq1Stickers(),
+      },
+      {
+        id: 'gray',
+        label: '全灰畫布',
+        description: '全部填滿中性遮罩灰',
+        buildStickers: () => makeAllGrayStickers(SQ1_TOTAL_STICKERS),
+      },
+    ],
+  },
 };
 
 export const PUZZLE_ORDER: PuzzleType[] = [
@@ -678,6 +713,7 @@ export const PUZZLE_ORDER: PuzzleType[] = [
   'skewb',
   'fto',
   'megaminx',
+  'sq1',
   '2x2x3',
   '3x3x2',
   'ivy',
@@ -694,7 +730,7 @@ export const PUZZLE_GROUPS: {
   {
     label: 'WCA 官方項目',
     enLabel: 'WCA Events',
-    items: ['2x2', '3x3', '4x4', '5x5', '6x6', '7x7', 'pyraminx', 'skewb', 'fto', 'megaminx'],
+    items: ['2x2', '3x3', '4x4', '5x5', '6x6', '7x7', 'pyraminx', 'skewb', 'fto', 'megaminx', 'sq1'],
   },
   {
     label: '其他異形',

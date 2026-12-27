@@ -10,6 +10,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   applyLightingModeToBuiltPuzzle,
   applyPuzzleOpacityToBuiltPuzzle,
+  applySq1StateToBuilt,
   applyStickerStateToMesh,
   buildPuzzleModel,
   BuiltPuzzle,
@@ -21,14 +22,22 @@ import {
   createInitialFisherPoses,
   findFisherSwipeTurnMove,
   findSwipeTurnMove,
+  getPuzzleMoves,
   isFisherPoseInMoveSlice,
   TurnMoveSpec,
 } from '../three/puzzleMoves';
+import {
+  applySq1MoveId,
+  canSliceSq1,
+  createSolvedSq1State,
+  SQ1_EQ_RIGHT_INDEX,
+} from '../three/sq1Model';
 import {
   CameraAngles,
   CameraPreset,
   FisherPiecePose,
   PuzzleType,
+  Sq1State,
   StickerState,
   ToolMode,
 } from '../types/puzzle';
@@ -45,12 +54,15 @@ interface PuzzleViewport3DProps {
   puzzleType: PuzzleType;
   stickers: StickerState[];
   fisherPoses?: FisherPiecePose[];
+  sq1State?: Sq1State;
   toolMode: ToolMode;
   dragPaintMode: boolean;
   lightingEnabled?: boolean;
   puzzleOpacity?: number;
   onStickerClick: (stickerIndex: number, isSecondaryAction?: boolean) => void;
   onTurnCommit: (move: TurnMoveSpec) => void;
+  onSq1StateChange?: (nextState: Sq1State) => void;
+  onSq1SliceBlocked?: () => void;
   onHoverSticker?: (info: { index: number; faceId: string } | null) => void;
   onCameraAnglesChange?: (angles: CameraAngles) => void;
 }
@@ -119,12 +131,15 @@ export const PuzzleViewport3D = forwardRef<
     puzzleType,
     stickers,
     fisherPoses,
+    sq1State,
     toolMode,
     dragPaintMode,
     lightingEnabled = false,
     puzzleOpacity = 1,
     onStickerClick,
     onTurnCommit,
+    onSq1StateChange,
+    onSq1SliceBlocked,
     onHoverSticker,
     onCameraAnglesChange,
   },
@@ -136,6 +151,8 @@ export const PuzzleViewport3D = forwardRef<
   // Latest callbacks & interactive state refs so Three.js mount effect runs once
   const onStickerClickRef = useRef(onStickerClick);
   const onTurnCommitRef = useRef(onTurnCommit);
+  const onSq1StateChangeRef = useRef(onSq1StateChange);
+  const onSq1SliceBlockedRef = useRef(onSq1SliceBlocked);
   const onHoverStickerRef = useRef(onHoverSticker);
   const lightingEnabledRef = useRef(lightingEnabled);
   lightingEnabledRef.current = lightingEnabled;
@@ -147,17 +164,21 @@ export const PuzzleViewport3D = forwardRef<
   const fisherPosesRef = useRef<FisherPiecePose[]>(
     fisherPoses ?? createInitialFisherPoses(),
   );
+  const sq1StateRef = useRef<Sq1State>(sq1State ?? createSolvedSq1State());
   const toolModeRef = useRef(toolMode);
   const puzzleTypeRef = useRef(puzzleType);
   const prevPuzzleTypeRef = useRef(puzzleType);
 
   onStickerClickRef.current = onStickerClick;
   onTurnCommitRef.current = onTurnCommit;
+  onSq1StateChangeRef.current = onSq1StateChange;
+  onSq1SliceBlockedRef.current = onSq1SliceBlocked;
   onHoverStickerRef.current = onHoverSticker;
   onCameraAnglesChangeRef.current = onCameraAnglesChange;
   dragPaintModeRef.current = dragPaintMode;
   stickersRef.current = stickers;
   if (fisherPoses) fisherPosesRef.current = fisherPoses;
+  if (sq1State) sq1StateRef.current = sq1State;
   toolModeRef.current = toolMode;
   puzzleTypeRef.current = puzzleType;
 
@@ -173,6 +194,7 @@ export const PuzzleViewport3D = forwardRef<
     enqueueTurn: (move: TurnMoveSpec, durationMs?: number) => void;
     clearTurnQueue: () => void;
     syncFisherPoses: (poses: FisherPiecePose[]) => void;
+    syncSq1State: (state: Sq1State) => void;
     hoveredMesh: THREE.Mesh | null;
     isSoftwareGl: boolean;
     applyLighting: (enabled: boolean) => void;
@@ -440,6 +462,7 @@ export const PuzzleViewport3D = forwardRef<
       move: TurnMoveSpec;
       pieces: MovablePiece[];
       fisherPieces: { index: number; group: THREE.Group }[];
+      sq1Groups: THREE.Group[];
       startTime: number;
       duration: number;
     }
@@ -463,7 +486,20 @@ export const PuzzleViewport3D = forwardRef<
       if (!activeTurn) return;
       const built = engineRef.current?.builtPuzzle;
       if (built) {
-        if (puzzleTypeRef.current === 'fisher' && built.fisherPieceGroups) {
+        if (puzzleTypeRef.current === 'sq1' && built.sq1PieceGroups) {
+          for (const g of activeTurn.sq1Groups) {
+            built.group.add(g);
+          }
+          turnPivot.quaternion.identity();
+          const nextSq1 = applySq1MoveId(sq1StateRef.current, activeTurn.move.id);
+          if (nextSq1) {
+            sq1StateRef.current = nextSq1;
+            applySq1StateToBuilt(built.sq1PieceGroups, nextSq1);
+            onSq1StateChangeRef.current?.(nextSq1);
+          } else {
+            applySq1StateToBuilt(built.sq1PieceGroups, sq1StateRef.current);
+          }
+        } else if (puzzleTypeRef.current === 'fisher' && built.fisherPieceGroups) {
           const nextPoses = applyTurnMoveToFisherPoses(
             fisherPosesRef.current,
             activeTurn.move,
@@ -513,44 +549,83 @@ export const PuzzleViewport3D = forwardRef<
         turnQueue.length = 0;
         return;
       }
-      const next = turnQueue.shift()!;
-      const { move, duration } = next;
 
-      turnPivot.position.copy(move.pivot);
-      turnPivot.quaternion.identity();
-      turnPivot.updateMatrixWorld(true);
+      while (turnQueue.length > 0) {
+        const next = turnQueue.shift()!;
+        const { move, duration } = next;
 
-      const slicePieces: MovablePiece[] = [];
-      const fisherPieces: { index: number; group: THREE.Group }[] = [];
-
-      if (puzzleTypeRef.current === 'fisher' && built.fisherPieceGroups) {
-        const poses = fisherPosesRef.current;
-        for (let i = 0; i < built.fisherPieceGroups.length; i++) {
-          const pose = poses[i];
-          const grp = built.fisherPieceGroups[i].group;
-          if (pose && isFisherPoseInMoveSlice(pose, move)) {
-            turnPivot.attach(grp);
-            fisherPieces.push({ index: i, group: grp });
+        // Enforce SQ1 bandaging check before executing any `/` slice move
+        if (puzzleTypeRef.current === 'sq1' && move.id === '/') {
+          if (!canSliceSq1(sq1StateRef.current)) {
+            onSq1SliceBlockedRef.current?.();
+            continue;
           }
         }
-      } else {
-        for (const p of built.movablePieces) {
-          _relVec3.copy(p.center).sub(move.pivot);
-          const d = _relVec3.dot(move.axis);
-          if (d >= move.minDot && d <= move.maxDot) {
-            turnPivot.attach(p.mesh);
-            slicePieces.push(p);
+
+        turnPivot.position.copy(move.pivot);
+        turnPivot.quaternion.identity();
+        turnPivot.updateMatrixWorld(true);
+
+        const slicePieces: MovablePiece[] = [];
+        const fisherPieces: { index: number; group: THREE.Group }[] = [];
+        const sq1Groups: THREE.Group[] = [];
+
+        if (puzzleTypeRef.current === 'sq1' && built.sq1PieceGroups) {
+          const st = sq1StateRef.current;
+          const byId = new Map<number, THREE.Group>();
+          for (const ref of built.sq1PieceGroups) {
+            byId.set(ref.pieceId, ref.group);
+          }
+          const ids = new Set<number>();
+          if (move.id === '/') {
+            for (let k = 0; k < 6; k++) {
+              ids.add(st.u[k]);
+              ids.add(st.d[k]);
+            }
+            ids.add(SQ1_EQ_RIGHT_INDEX);
+          } else if (move.axisKey === 'SQ1_U') {
+            for (const pid of st.u) ids.add(pid);
+          } else if (move.axisKey === 'SQ1_D') {
+            for (const pid of st.d) ids.add(pid);
+          }
+          for (const pid of ids) {
+            const grp = byId.get(pid);
+            if (grp) {
+              turnPivot.attach(grp);
+              sq1Groups.push(grp);
+            }
+          }
+        } else if (puzzleTypeRef.current === 'fisher' && built.fisherPieceGroups) {
+          const poses = fisherPosesRef.current;
+          for (let i = 0; i < built.fisherPieceGroups.length; i++) {
+            const pose = poses[i];
+            const grp = built.fisherPieceGroups[i].group;
+            if (pose && isFisherPoseInMoveSlice(pose, move)) {
+              turnPivot.attach(grp);
+              fisherPieces.push({ index: i, group: grp });
+            }
+          }
+        } else {
+          for (const p of built.movablePieces) {
+            _relVec3.copy(p.center).sub(move.pivot);
+            const d = _relVec3.dot(move.axis);
+            if (d >= move.minDot && d <= move.maxDot) {
+              turnPivot.attach(p.mesh);
+              slicePieces.push(p);
+            }
           }
         }
+
+        activeTurn = {
+          move,
+          pieces: slicePieces,
+          fisherPieces,
+          sq1Groups,
+          startTime: now,
+          duration: Math.max(40, duration),
+        };
+        return;
       }
-
-      activeTurn = {
-        move,
-        pieces: slicePieces,
-        fisherPieces,
-        startTime: now,
-        duration: Math.max(40, duration),
-      };
     };
 
     const clearTurnQueue = () => {
@@ -558,7 +633,12 @@ export const PuzzleViewport3D = forwardRef<
       if (activeTurn) {
         const built = engineRef.current?.builtPuzzle;
         if (built) {
-          if (puzzleTypeRef.current === 'fisher' && built.fisherPieceGroups) {
+          if (puzzleTypeRef.current === 'sq1' && built.sq1PieceGroups) {
+            for (const g of activeTurn.sq1Groups) {
+              built.group.add(g);
+            }
+            applySq1StateToBuilt(built.sq1PieceGroups, sq1StateRef.current);
+          } else if (puzzleTypeRef.current === 'fisher' && built.fisherPieceGroups) {
             for (const fp of activeTurn.fisherPieces) {
               built.group.add(fp.group);
             }
@@ -580,6 +660,15 @@ export const PuzzleViewport3D = forwardRef<
       fisherPosesRef.current = poses;
       if (!activeTurn && puzzleTypeRef.current === 'fisher') {
         applyFisherPosesToBuilt(poses);
+        requestRender();
+      }
+    };
+
+    const syncSq1State = (state: Sq1State) => {
+      sq1StateRef.current = state;
+      const built = engineRef.current?.builtPuzzle;
+      if (!activeTurn && puzzleTypeRef.current === 'sq1' && built?.sq1PieceGroups) {
+        applySq1StateToBuilt(built.sq1PieceGroups, state);
         requestRender();
       }
     };
@@ -1145,20 +1234,46 @@ export const PuzzleViewport3D = forwardRef<
             _dragVec3.addScaledVector(swipeHitNormal, -normalDot);
             if (_dragVec3.lengthSq() > 1e-4) {
               _dragVec3.normalize();
-              const move =
-                puzzleTypeRef.current === 'fisher' && swipeFisherPieceIndex >= 0
-                  ? findFisherSwipeTurnMove(
-                      fisherPosesRef.current[swipeFisherPieceIndex],
-                      swipeHitPoint,
-                      _dragVec3,
-                      swipeHitNormal,
-                    )
-                  : findSwipeTurnMove(
-                      puzzleTypeRef.current,
-                      swipeStickerIndex,
-                      _dragVec3,
-                      swipeHitNormal,
-                    );
+              let move: TurnMoveSpec | null = null;
+              if (puzzleTypeRef.current === 'sq1') {
+                const sq1Moves = getPuzzleMoves('sq1');
+                const byId = new Map(sq1Moves.map((m) => [m.id, m]));
+                // Determine swipe axis: vertical slash `/` vs horizontal U/D twist `(±1,0)` / `(0,±1)`
+                const horizDrag = new THREE.Vector3(_dragVec3.x, 0, _dragVec3.z);
+                if (Math.abs(_dragVec3.y) > horizDrag.length() * 1.15) {
+                  if (canSliceSq1(sq1StateRef.current)) {
+                    move = byId.get('/') ?? null;
+                  } else {
+                    onSq1SliceBlockedRef.current?.();
+                  }
+                } else {
+                  const torqueY =
+                    swipeHitPoint.z * _dragVec3.x - swipeHitPoint.x * _dragVec3.z;
+                  if (swipeHitPoint.y > 0.2) {
+                    // U layer: +u = CW from top = negative torque around +Y
+                    move = byId.get(torqueY < 0 ? '(1,0)' : '(-1,0)') ?? null;
+                  } else if (swipeHitPoint.y < -0.2) {
+                    // D layer: +d = CW from bottom = positive torque around +Y
+                    move = byId.get(torqueY > 0 ? '(0,1)' : '(0,-1)') ?? null;
+                  } else if (canSliceSq1(sq1StateRef.current)) {
+                    move = byId.get('/') ?? null;
+                  }
+                }
+              } else if (puzzleTypeRef.current === 'fisher' && swipeFisherPieceIndex >= 0) {
+                move = findFisherSwipeTurnMove(
+                  fisherPosesRef.current[swipeFisherPieceIndex],
+                  swipeHitPoint,
+                  _dragVec3,
+                  swipeHitNormal,
+                );
+              } else {
+                move = findSwipeTurnMove(
+                  puzzleTypeRef.current,
+                  swipeStickerIndex,
+                  _dragVec3,
+                  swipeHitNormal,
+                );
+              }
               if (move) {
                 enqueueTurn(move, 165);
               }
@@ -1413,6 +1528,7 @@ export const PuzzleViewport3D = forwardRef<
       enqueueTurn,
       clearTurnQueue,
       syncFisherPoses,
+      syncSq1State,
       hoveredMesh: null,
       isSoftwareGl,
       applyLighting,
@@ -1480,6 +1596,7 @@ export const PuzzleViewport3D = forwardRef<
       puzzleType,
       stickersRef.current,
       puzzleType === 'fisher' ? fisherPosesRef.current : undefined,
+      puzzleType === 'sq1' ? sq1StateRef.current : undefined,
     );
     eng.puzzleRoot.add(built.group);
     eng.builtPuzzle = built;
@@ -1508,6 +1625,12 @@ export const PuzzleViewport3D = forwardRef<
     if (!fisherPoses || puzzleType !== 'fisher') return;
     engineRef.current?.syncFisherPoses(fisherPoses);
   }, [fisherPoses, puzzleType]);
+
+  // Sync external Square-1 state (undo / reset)
+  useEffect(() => {
+    if (!sq1State || puzzleType !== 'sq1') return;
+    engineRef.current?.syncSq1State(sq1State);
+  }, [sq1State, puzzleType]);
 
   // Update whole-puzzle opacity (see-through body, core, and stickers) in-place
   useEffect(() => {
