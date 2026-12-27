@@ -1,0 +1,864 @@
+import React, {
+  forwardRef,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+} from 'react';
+import * as THREE from 'three';
+import {
+  getDino4Regions2D,
+  getFisherSide9Regions2D,
+  getFisherTop9Regions2D,
+  getMegaminx11Regions2D,
+  getSkewb5Regions2D,
+  getTriangle9SubFaces2D,
+  insetPolygon,
+} from '../three/shapeUtils';
+import { BodyStyle, PuzzleType, StickerState } from '../types/puzzle';
+
+export interface PuzzleNet2DHandle {
+  exportPng: (resolution: number) => Promise<string | null>;
+}
+
+interface PuzzleNet2DProps {
+  puzzleType: PuzzleType;
+  bodyStyle: BodyStyle;
+  stickers: StickerState[];
+  onStickerClick: (index: number, isSecondary?: boolean) => void;
+}
+
+interface SvgPolygonItem {
+  index: number;
+  points: string;
+  pathD?: string;
+  cx?: number;
+  cy?: number;
+  arrowScale?: number;
+}
+
+interface NetFaceLabel {
+  text: string;
+  x: number;
+  y: number;
+}
+
+interface NetGeometryData {
+  viewBox: string;
+  width: number;
+  height: number;
+  bgShapes: { type: 'rect' | 'poly'; dOrPoints: string; rx?: number; x?: number; y?: number; w?: number; h?: number }[];
+  stickers: SvgPolygonItem[];
+  labels: NetFaceLabel[];
+}
+
+function ptsToStr(pts: { x: number; y: number }[]): string {
+  return pts.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ');
+}
+
+function roundedPolyPathD(verts: THREE.Vector2[], radius: number): string {
+  const n = verts.length;
+  if (n < 3) return '';
+  const starts: THREE.Vector2[] = [];
+  const ends: THREE.Vector2[] = [];
+  for (let i = 0; i < n; i++) {
+    const prev = verts[(i - 1 + n) % n];
+    const curr = verts[i];
+    const next = verts[(i + 1) % n];
+    const vp = new THREE.Vector2().subVectors(prev, curr);
+    const vn = new THREE.Vector2().subVectors(next, curr);
+    const r = Math.min(radius, vp.length() * 0.38, vn.length() * 0.38);
+    vp.normalize().multiplyScalar(r);
+    vn.normalize().multiplyScalar(r);
+    starts.push(new THREE.Vector2().addVectors(curr, vp));
+    ends.push(new THREE.Vector2().addVectors(curr, vn));
+  }
+  let d = `M ${starts[0].x.toFixed(2)} ${starts[0].y.toFixed(2)} `;
+  for (let i = 0; i < n; i++) {
+    const curr = verts[i];
+    const end = ends[i];
+    const nextStart = starts[(i + 1) % n];
+    d += `Q ${curr.x.toFixed(2)} ${curr.y.toFixed(2)} ${end.x.toFixed(2)} ${end.y.toFixed(2)} `;
+    d += `L ${nextStart.x.toFixed(2)} ${nextStart.y.toFixed(2)} `;
+  }
+  return d + 'Z';
+}
+
+function buildCuboidNet(nx: number, ny: number, nz: number): NetGeometryData {
+  const maxDim = Math.max(nx, ny, nz);
+  const cell = 140 / maxDim;
+  const gap = 14;
+  const pad = 28;
+  const cellGap = maxDim <= 3 ? 6 : maxDim === 4 ? 4.5 : maxDim === 5 ? 3.5 : maxDim === 6 ? 2.8 : 2.2;
+  const cornerR = maxDim <= 3 ? 6 : maxDim === 4 ? 4.5 : maxDim === 5 ? 3.2 : 2.2;
+
+  const wU = nx * cell;
+  const hU = nz * cell;
+  const wF = nx * cell;
+  const hF = ny * cell;
+  const wR = nz * cell;
+  const hR = ny * cell;
+
+  // Positions matching cross: U above F; L, F, R, B in middle row; D below F
+  const xL = pad;
+  const xF = xL + wR + gap;
+  const xR = xF + wF + gap;
+  const xB = xR + wR + gap;
+
+  const yU = pad;
+  const yMid = yU + hU + gap;
+  const yD = yMid + hF + gap;
+
+  const faces: { id: string; cols: number; rows: number; fx: number; fy: number }[] = [
+    { id: 'U', cols: nx, rows: nz, fx: xF, fy: yU },
+    { id: 'R', cols: nz, rows: ny, fx: xR, fy: yMid },
+    { id: 'F', cols: nx, rows: ny, fx: xF, fy: yMid },
+    { id: 'D', cols: nx, rows: nz, fx: xF, fy: yD },
+    { id: 'L', cols: nz, rows: ny, fx: xL, fy: yMid },
+    { id: 'B', cols: nx, rows: ny, fx: xB, fy: yMid },
+  ];
+
+  const bgShapes: NetGeometryData['bgShapes'] = [];
+  const stickers: SvgPolygonItem[] = [];
+  const labels: NetFaceLabel[] = [];
+
+  let idx = 0;
+  for (const f of faces) {
+    const fw = f.cols * cell;
+    const fh = f.rows * cell;
+    bgShapes.push({
+      type: 'rect',
+      dOrPoints: '',
+      x: f.fx - 4,
+      y: f.fy - 4,
+      w: fw + 8,
+      h: fh + 8,
+      rx: 12,
+    });
+    labels.push({
+      text: f.id,
+      x: f.fx + fw / 2,
+      y: f.fy - 12,
+    });
+
+    for (let r = 0; r < f.rows; r++) {
+      for (let c = 0; c < f.cols; c++) {
+        const x = f.fx + c * cell + cellGap / 2;
+        const y = f.fy + r * cell + cellGap / 2;
+        const w = cell - cellGap;
+        const verts = [
+          new THREE.Vector2(x, y),
+          new THREE.Vector2(x + w, y),
+          new THREE.Vector2(x + w, y + w),
+          new THREE.Vector2(x, y + w),
+        ];
+        stickers.push({
+          index: idx++,
+          points: ptsToStr(verts),
+          pathD: roundedPolyPathD(verts, cornerR),
+          cx: x + w / 2,
+          cy: y + w / 2,
+          arrowScale: w / 36,
+        });
+      }
+    }
+  }
+
+  const width = xB + wF + pad;
+  const height = yD + hU + pad;
+  return {
+    viewBox: `0 0 ${width} ${height}`,
+    width,
+    height,
+    bgShapes,
+    stickers,
+    labels,
+  };
+}
+
+function buildPolygonCubeNet(
+  getFacePolygons: (faceId: string, halfSize: number) => THREE.Vector2[][],
+): NetGeometryData {
+  const faceSize = 140;
+  const gap = 14;
+  const pad = 28;
+  const step = faceSize + gap;
+  const placements = [
+    { id: 'U', gx: 1, gy: 0 },
+    { id: 'R', gx: 2, gy: 1 },
+    { id: 'F', gx: 1, gy: 1 },
+    { id: 'D', gx: 1, gy: 2 },
+    { id: 'L', gx: 0, gy: 1 },
+    { id: 'B', gx: 3, gy: 1 },
+  ];
+
+  const bgShapes: NetGeometryData['bgShapes'] = [];
+  const stickers: SvgPolygonItem[] = [];
+  const labels: NetFaceLabel[] = [];
+
+  let idx = 0;
+  for (const p of placements) {
+    const fx = pad + p.gx * step;
+    const fy = pad + p.gy * step;
+    const cx = fx + faceSize / 2;
+    const cy = fy + faceSize / 2;
+
+    bgShapes.push({
+      type: 'rect',
+      dOrPoints: '',
+      x: fx - 4,
+      y: fy - 4,
+      w: faceSize + 8,
+      h: faceSize + 8,
+      rx: 12,
+    });
+    labels.push({ text: p.id, x: cx, y: fy - 12 });
+
+    const polys = getFacePolygons(p.id, faceSize / 2 - 4);
+    for (const poly of polys) {
+      const inset = insetPolygon(poly, 2.5);
+      // Map Y-up 2D math coordinates to Y-down SVG coordinates centered at (cx, cy)
+      const svgVerts = inset.map((v) => new THREE.Vector2(cx + v.x, cy - v.y));
+      stickers.push({
+        index: idx++,
+        points: ptsToStr(svgVerts),
+        pathD: roundedPolyPathD(svgVerts, 3.5),
+      });
+    }
+  }
+
+  const width = pad * 2 + 4 * faceSize + 3 * gap;
+  const height = pad * 2 + 3 * faceSize + 2 * gap;
+  return {
+    viewBox: `0 0 ${width} ${height}`,
+    width,
+    height,
+    bgShapes,
+    stickers,
+    labels,
+  };
+}
+
+function buildIvyNet(): NetGeometryData {
+  const faceSize = 140;
+  const gap = 14;
+  const pad = 28;
+  const step = faceSize + gap;
+  const placements: { id: string; gx: number; gy: number; diag: 'BL-TR' | 'TL-BR' }[] = [
+    { id: 'U', gx: 1, gy: 0, diag: 'TL-BR' },
+    { id: 'R', gx: 2, gy: 1, diag: 'TL-BR' },
+    { id: 'F', gx: 1, gy: 1, diag: 'BL-TR' },
+    { id: 'D', gx: 1, gy: 2, diag: 'TL-BR' },
+    { id: 'L', gx: 0, gy: 1, diag: 'TL-BR' },
+    { id: 'B', gx: 3, gy: 1, diag: 'BL-TR' },
+  ];
+
+  const bgShapes: NetGeometryData['bgShapes'] = [];
+  const stickers: SvgPolygonItem[] = [];
+  const labels: NetFaceLabel[] = [];
+
+  let idx = 0;
+  for (const p of placements) {
+    const fx = pad + p.gx * step;
+    const fy = pad + p.gy * step;
+    const cx = fx + faceSize / 2;
+    const cy = fy + faceSize / 2;
+    const h = faceSize / 2 - 7;
+    const bulge = faceSize * 0.36;
+    const halfGap = 4.5;
+
+    bgShapes.push({
+      type: 'rect',
+      dOrPoints: '',
+      x: fx - 4,
+      y: fy - 4,
+      w: faceSize + 8,
+      h: faceSize + 8,
+      rx: 12,
+    });
+    labels.push({ text: p.id, x: cx, y: fy - 12 });
+
+    // Local SVG coordinates around (cx, cy); Note SVG Y is down!
+    // In 3D frame: +right = +X, +up = -Y_svg.
+    // So BL-TR in 3D is (-h, +h) -> (+h, -h) in SVG.
+    const toSvg = (vx: number, vy: number) =>
+      new THREE.Vector2(cx + (p.diag === 'BL-TR' ? vx : -vx), cy - vy);
+
+    const pStart = new THREE.Vector2(-h, -h);
+    const pEnd = new THREE.Vector2(h, h);
+    const cUpper = new THREE.Vector2(-bulge, bulge);
+    const cLower = new THREE.Vector2(bulge, -bulge);
+
+    const evalQ = (p0: THREE.Vector2, p1: THREE.Vector2, p2: THREE.Vector2, t: number) => {
+      const u = 1 - t;
+      const x = u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x;
+      const y = u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y;
+      const dx = 2 * u * (p1.x - p0.x) + 2 * t * (p2.x - p1.x);
+      const dy = 2 * u * (p1.y - p0.y) + 2 * t * (p2.y - p1.y);
+      const len = Math.hypot(dx, dy) || 1;
+      return {
+        pos: new THREE.Vector2(x, y),
+        normal: new THREE.Vector2(-dy / len, dx / len),
+      };
+    };
+
+    const leafTop: THREE.Vector2[] = [];
+    const leafBot: THREE.Vector2[] = [];
+    const wingTop: THREE.Vector2[] = [];
+    const wingBot: THREE.Vector2[] = [];
+    const steps = 16;
+    for (let i = 0; i <= steps; i++) {
+      const t = 0.04 + (i / steps) * 0.92;
+      const u = evalQ(pStart, cUpper, pEnd, t);
+      leafTop.push(u.pos.clone().addScaledVector(u.normal, -halfGap).clampScalar(-h, h));
+      wingTop.push(u.pos.clone().addScaledVector(u.normal, halfGap).clampScalar(-h, h));
+      const l = evalQ(pStart, cLower, pEnd, t);
+      leafBot.push(l.pos.clone().addScaledVector(l.normal, halfGap).clampScalar(-h, h));
+      wingBot.push(l.pos.clone().addScaledVector(l.normal, -halfGap).clampScalar(-h, h));
+    }
+
+    const makePath = (pts: THREE.Vector2[]) =>
+      'M ' +
+      pts
+        .map((v) => {
+          const s = toSvg(v.x, v.y);
+          return `${s.x.toFixed(2)} ${s.y.toFixed(2)}`;
+        })
+        .join(' L ') +
+      ' Z';
+
+    const wingAPts = [new THREE.Vector2(-h, h), ...wingTop];
+    const leafPts = [...leafBot, ...leafTop.slice().reverse()];
+    const wingBPts = [new THREE.Vector2(h, -h), ...wingBot.slice().reverse()];
+
+    stickers.push({ index: idx++, points: '', pathD: makePath(wingAPts) });
+    stickers.push({ index: idx++, points: '', pathD: makePath(leafPts) });
+    stickers.push({ index: idx++, points: '', pathD: makePath(wingBPts) });
+  }
+
+  const width = pad * 2 + 4 * faceSize + 3 * gap;
+  const height = pad * 2 + 3 * faceSize + 2 * gap;
+  return {
+    viewBox: `0 0 ${width} ${height}`,
+    width,
+    height,
+    bgShapes,
+    stickers,
+    labels,
+  };
+}
+
+function buildPyraminxNet(): NetGeometryData {
+  const side = 220;
+  const h = (side * Math.sqrt(3)) / 2;
+  const cx = 290;
+  const topY = 54;
+
+  // Classic unfolded triangle of 4 faces: F (center upright), L (left inverted), R (right inverted), D (bottom inverted)
+  const T = new THREE.Vector2(cx, topY);
+  const FL = new THREE.Vector2(cx - side / 2, topY + h);
+  const FR = new THREE.Vector2(cx + side / 2, topY + h);
+  const BK_L = new THREE.Vector2(cx - side, topY);
+  const BK_R = new THREE.Vector2(cx + side, topY);
+  const BK_D = new THREE.Vector2(cx, topY + 2 * h);
+
+  // Order matches PYRAMINX_FACES: F, L, R, D
+  const faces: { id: string; vTop: THREE.Vector2; vLeft: THREE.Vector2; vRight: THREE.Vector2 }[] = [
+    { id: 'F', vTop: T, vLeft: FL, vRight: FR },
+    { id: 'L', vTop: T, vLeft: BK_L, vRight: FL },
+    { id: 'R', vTop: T, vLeft: FR, vRight: BK_R },
+    { id: 'D', vTop: BK_D, vLeft: FR, vRight: FL },
+  ];
+
+  const bgShapes: NetGeometryData['bgShapes'] = [];
+  const stickers: SvgPolygonItem[] = [];
+  const labels: NetFaceLabel[] = [];
+
+  let idx = 0;
+  for (const f of faces) {
+    bgShapes.push({
+      type: 'poly',
+      dOrPoints: ptsToStr([f.vTop, f.vLeft, f.vRight]),
+    });
+    const center = new THREE.Vector2()
+      .add(f.vTop)
+      .add(f.vLeft)
+      .add(f.vRight)
+      .divideScalar(3);
+    labels.push({ text: f.id, x: center.x, y: center.y });
+
+    const subTris = getTriangle9SubFaces2D(f.vTop, f.vLeft, f.vRight);
+    for (const tri of subTris) {
+      const insetTri = insetPolygon(tri, 4.5);
+      stickers.push({
+        index: idx++,
+        points: ptsToStr(insetTri),
+        pathD: roundedPolyPathD(insetTri, 5),
+      });
+    }
+  }
+
+  return {
+    viewBox: `0 0 ${cx * 2} ${topY * 2 + 2 * h}`,
+    width: cx * 2,
+    height: topY * 2 + 2 * h,
+    bgShapes,
+    stickers,
+    labels,
+  };
+}
+
+function buildFTONet(): NetGeometryData {
+  // 8 triangular faces matching standard FTO order: U, F, R, L, BR, BL, B, D
+  const side = 152;
+  const h = (side * Math.sqrt(3)) / 2;
+  const gapX = 24;
+  const padX = 42;
+  const padY = 46;
+
+  // Col 1 places U (▽) directly above F (△) touching at the front vertex
+  const cols: { top: { id: string; up: boolean }; bot: { id: string; up: boolean } }[] = [
+    { top: { id: 'L', up: true }, bot: { id: 'BL', up: false } },
+    { top: { id: 'U', up: false }, bot: { id: 'F', up: true } },
+    { top: { id: 'R', up: true }, bot: { id: 'BR', up: false } },
+    { top: { id: 'B', up: false }, bot: { id: 'D', up: true } },
+  ];
+  const faceOrder = ['U', 'F', 'R', 'L', 'BR', 'BL', 'B', 'D'];
+
+  const faceTriangles = new Map<
+    string,
+    { vTop: THREE.Vector2; vLeft: THREE.Vector2; vRight: THREE.Vector2 }
+  >();
+
+  for (let col = 0; col < 4; col++) {
+    const xLeft = padX + col * (side + gapX);
+    const xMid = xLeft + side / 2;
+    const xRight = xLeft + side;
+    const yTop = padY;
+    const yMid = padY + h;
+    const yBot = padY + 2 * h;
+
+    const topCfg = cols[col].top;
+    if (topCfg.up) {
+      faceTriangles.set(topCfg.id, {
+        vTop: new THREE.Vector2(xMid, yTop),
+        vLeft: new THREE.Vector2(xLeft, yMid),
+        vRight: new THREE.Vector2(xRight, yMid),
+      });
+    } else {
+      faceTriangles.set(topCfg.id, {
+        vTop: new THREE.Vector2(xMid, yMid),
+        vLeft: new THREE.Vector2(xRight, yTop),
+        vRight: new THREE.Vector2(xLeft, yTop),
+      });
+    }
+
+    const botCfg = cols[col].bot;
+    if (botCfg.up) {
+      faceTriangles.set(botCfg.id, {
+        vTop: new THREE.Vector2(xMid, yMid),
+        vLeft: new THREE.Vector2(xLeft, yBot),
+        vRight: new THREE.Vector2(xRight, yBot),
+      });
+    } else {
+      faceTriangles.set(botCfg.id, {
+        vTop: new THREE.Vector2(xMid, yBot),
+        vLeft: new THREE.Vector2(xRight, yMid),
+        vRight: new THREE.Vector2(xLeft, yMid),
+      });
+    }
+  }
+
+  const bgShapes: NetGeometryData['bgShapes'] = [];
+  const stickers: SvgPolygonItem[] = [];
+  const labels: NetFaceLabel[] = [];
+
+  let idx = 0;
+  for (const id of faceOrder) {
+    const f = faceTriangles.get(id)!;
+    bgShapes.push({
+      type: 'poly',
+      dOrPoints: ptsToStr([f.vTop, f.vLeft, f.vRight]),
+    });
+    const center = new THREE.Vector2()
+      .add(f.vTop)
+      .add(f.vLeft)
+      .add(f.vRight)
+      .divideScalar(3);
+    labels.push({ text: id, x: center.x, y: center.y });
+
+    const subTris = getTriangle9SubFaces2D(f.vTop, f.vLeft, f.vRight);
+    for (const tri of subTris) {
+      const insetTri = insetPolygon(tri, 3.6);
+      stickers.push({
+        index: idx++,
+        points: ptsToStr(insetTri),
+        pathD: roundedPolyPathD(insetTri, 4),
+      });
+    }
+  }
+
+  const width = padX * 2 + 4 * side + 3 * gapX;
+  const height = padY * 2 + 2 * h;
+  return {
+    viewBox: `0 0 ${width} ${height}`,
+    width,
+    height,
+    bgShapes,
+    stickers,
+    labels,
+  };
+}
+
+function buildMegaminxNet(): NetGeometryData {
+  // Dual-flower net: Left flower centered on U, Right flower centered on D
+  const R = 64;
+  const apothem = R * Math.cos(Math.PI / 5); // center-to-edge
+  const ringDist = apothem * 2 + 8;
+
+  const leftCenter = new THREE.Vector2(215, 215);
+  const rightCenter = new THREE.Vector2(615, 215);
+
+  const faceConfigs: {
+    id: string;
+    cx: number;
+    cy: number;
+    rotDeg: number; // rotation in SVG space
+  }[] = [];
+
+  // U: vertex pointing UP (-90 deg in SVG), flat bottom edge
+  faceConfigs.push({ id: 'U', cx: leftCenter.x, cy: leftCenter.y, rotDeg: 0 });
+
+  // Upper 5 faces around U (F at bottom +90 deg, R +18 deg, BR -54 deg, BL -126 deg, L +162 deg)
+  const upperRing: { id: string; angleDeg: number }[] = [
+    { id: 'F', angleDeg: 90 },
+    { id: 'R', angleDeg: 18 },
+    { id: 'BR', angleDeg: -54 },
+    { id: 'BL', angleDeg: -126 },
+    { id: 'L', angleDeg: 162 },
+  ];
+  for (const item of upperRing) {
+    const rad = (item.angleDeg * Math.PI) / 180;
+    faceConfigs.push({
+      id: item.id,
+      cx: leftCenter.x + Math.cos(rad) * ringDist,
+      cy: leftCenter.y + Math.sin(rad) * ringDist,
+      rotDeg: item.angleDeg + 90, // flat edge touches U, vertex points outward
+    });
+  }
+
+  // Lower 5 faces around D (DR, DBR, DB, DBL, DL)
+  // Order in MEGAMINX_FACES: U, F, R, BR, BL, L, DR, DBR, DB, DBL, DL, D
+  const lowerRing: { id: string; angleDeg: number }[] = [
+    { id: 'DR', angleDeg: -18 },
+    { id: 'DBR', angleDeg: 54 },
+    { id: 'DB', angleDeg: 126 },
+    { id: 'DBL', angleDeg: -162 },
+    { id: 'DL', angleDeg: -90 },
+  ];
+  // Wait: let's match D's orientation (vertex pointing UP = -90 deg in SVG? No, if D has vertex at top (+up), flat edge at bottom (-up -> DB), then DB is at +90 deg!)
+  // Let's check exact angles around D when D has rotDeg = 0 (vertex up -90 deg, flat bottom +90 deg):
+  // Edge normals of D are at +90° (DB), +18° (DBR), -54° (DR), -126° (DL), +162° (DBL)!
+  const lowerRingExact: { id: string; angleDeg: number }[] = [
+    { id: 'DR', angleDeg: -54 },
+    { id: 'DBR', angleDeg: 18 },
+    { id: 'DB', angleDeg: 90 },
+    { id: 'DBL', angleDeg: 162 },
+    { id: 'DL', angleDeg: -126 },
+  ];
+  void lowerRing;
+  for (const item of lowerRingExact) {
+    const rad = (item.angleDeg * Math.PI) / 180;
+    faceConfigs.push({
+      id: item.id,
+      cx: rightCenter.x + Math.cos(rad) * ringDist,
+      cy: rightCenter.y + Math.sin(rad) * ringDist,
+      rotDeg: item.angleDeg + 90,
+    });
+  }
+
+  faceConfigs.push({ id: 'D', cx: rightCenter.x, cy: rightCenter.y, rotDeg: 0 });
+
+  const regions2D = getMegaminx11Regions2D(R);
+  const bgShapes: NetGeometryData['bgShapes'] = [];
+  const stickers: SvgPolygonItem[] = [];
+  const labels: NetFaceLabel[] = [];
+
+  let idx = 0;
+  for (const fc of faceConfigs) {
+    const rotRad = (fc.rotDeg * Math.PI) / 180;
+    const cosR = Math.cos(rotRad);
+    const sinR = Math.sin(rotRad);
+
+    const xform = (v: THREE.Vector2) => {
+      // Flip Y from 2D math (Y-up) to SVG (Y-down), then rotate by rotRad
+      const sx = v.x;
+      const sy = -v.y;
+      return new THREE.Vector2(
+        fc.cx + sx * cosR - sy * sinR,
+        fc.cy + sx * sinR + sy * cosR,
+      );
+    };
+
+    // Outer pentagon background
+    const outerPent: THREE.Vector2[] = [];
+    for (let k = 0; k < 5; k++) {
+      const a = Math.PI / 2 - (k * 2 * Math.PI) / 5;
+      outerPent.push(xform(new THREE.Vector2(Math.cos(a) * (R + 3), Math.sin(a) * (R + 3))));
+    }
+    bgShapes.push({ type: 'poly', dOrPoints: ptsToStr(outerPent) });
+    labels.push({ text: fc.id, x: fc.cx, y: fc.cy });
+
+    for (const poly of regions2D) {
+      const insetPoly = insetPolygon(poly, 2.2);
+      const svgPoly = insetPoly.map(xform);
+      stickers.push({
+        index: idx++,
+        points: ptsToStr(svgPoly),
+        pathD: roundedPolyPathD(svgPoly, 3),
+      });
+    }
+  }
+
+  return {
+    viewBox: '0 0 830 430',
+    width: 830,
+    height: 430,
+    bgShapes,
+    stickers,
+    labels,
+  };
+}
+
+export const PuzzleNet2D = forwardRef<PuzzleNet2DHandle, PuzzleNet2DProps>(
+  function PuzzleNet2D({ puzzleType, bodyStyle, stickers, onStickerClick }, ref) {
+    const svgRef = useRef<SVGSVGElement | null>(null);
+
+    const netData = useMemo<NetGeometryData>(() => {
+      switch (puzzleType) {
+        case '2x2':
+          return buildCuboidNet(2, 2, 2);
+        case '3x3':
+        case 'arrow3x3':
+          return buildCuboidNet(3, 3, 3);
+        case '4x4':
+          return buildCuboidNet(4, 4, 4);
+        case '5x5':
+          return buildCuboidNet(5, 5, 5);
+        case '6x6':
+          return buildCuboidNet(6, 6, 6);
+        case '7x7':
+          return buildCuboidNet(7, 7, 7);
+        case '2x2x3':
+          return buildCuboidNet(2, 3, 2);
+        case '3x3x2':
+          return buildCuboidNet(3, 2, 3);
+        case 'skewb':
+          return buildPolygonCubeNet((_faceId, half) => getSkewb5Regions2D(half));
+        case 'fisher':
+          return buildPolygonCubeNet((faceId, half) =>
+            faceId === 'U' || faceId === 'D'
+              ? getFisherTop9Regions2D(half)
+              : getFisherSide9Regions2D(half),
+          );
+        case 'ivy':
+          return buildIvyNet();
+        case 'pyraminx':
+          return buildPyraminxNet();
+        case 'fto':
+          return buildFTONet();
+        case 'dino':
+          return buildPolygonCubeNet((_faceId, half) => getDino4Regions2D(half));
+        case 'megaminx':
+          return buildMegaminxNet();
+      }
+    }, [puzzleType]);
+
+    useImperativeHandle(ref, () => ({
+      exportPng: async (resolution: number) => {
+        const svgEl = svgRef.current;
+        if (!svgEl) return null;
+
+        const clone = svgEl.cloneNode(true) as SVGSVGElement;
+        // Hide face labels if needed? Keeping subtle labels or clean stickers — actually removing labels for clean diagram PNG or keeping? Let's keep stickers crisp and remove small UI guide labels on export so PNG looks pure!
+        clone.querySelectorAll('[data-export-ignore="true"]').forEach((n) => n.remove());
+
+        const aspect = netData.width / netData.height;
+        const outW = aspect >= 1 ? resolution : Math.round(resolution * aspect);
+        const outH = aspect >= 1 ? Math.round(resolution / aspect) : resolution;
+
+        clone.setAttribute('width', String(outW));
+        clone.setAttribute('height', String(outH));
+
+        const serializer = new XMLSerializer();
+        const svgStr = serializer.serializeToString(clone);
+        const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+
+        try {
+          const img = new Image();
+          img.decoding = 'async';
+          await new Promise<void>((resolve, reject) => {
+            img.onload = () => resolve();
+            img.onerror = (err) => reject(err);
+            img.src = url;
+          });
+
+          const canvas = document.createElement('canvas');
+          canvas.width = outW;
+          canvas.height = outH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return null;
+          ctx.clearRect(0, 0, outW, outH);
+          ctx.drawImage(img, 0, 0, outW, outH);
+          return canvas.toDataURL('image/png');
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      },
+    }));
+
+    const bodyFill =
+      bodyStyle === 'white'
+        ? '#e2e8f0'
+        : bodyStyle === 'stickerless'
+          ? '#1e293b'
+          : '#11141a';
+    const bodyStroke =
+      bodyStyle === 'white'
+        ? '#cbd5e1'
+        : bodyStyle === 'stickerless'
+          ? '#334155'
+          : '#262b36';
+    const labelColor = bodyStyle === 'white' ? '#475569' : '#94a3b8';
+
+    return (
+      <div className="w-full h-full flex items-center justify-center p-6 sm:p-10 pb-36">
+        <svg
+          ref={svgRef}
+          viewBox={netData.viewBox}
+          className="max-w-full max-h-full w-auto h-auto drop-shadow-[0_20px_40px_rgba(0,0,0,0.45)] select-none"
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {/* Body backing plates */}
+          <g>
+            {netData.bgShapes.map((bg, i) =>
+              bg.type === 'rect' ? (
+                <rect
+                  key={i}
+                  x={bg.x}
+                  y={bg.y}
+                  width={bg.w}
+                  height={bg.h}
+                  rx={bg.rx}
+                  fill={bodyFill}
+                  stroke={bodyStroke}
+                  strokeWidth={2}
+                />
+              ) : (
+                <polygon
+                  key={i}
+                  points={bg.dOrPoints}
+                  fill={bodyFill}
+                  stroke={bodyStroke}
+                  strokeWidth={2}
+                  strokeLinejoin="round"
+                />
+              ),
+            )}
+          </g>
+
+          {/* Interactive Stickers */}
+          <g>
+            {netData.stickers.map((item) => {
+              const st = stickers[item.index] ?? { color: '#F8FAFC', opacity: 1 };
+              const isHidden = st.opacity <= 0.005;
+              return (
+                <g
+                  key={item.index}
+                  className="cursor-pointer group"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onStickerClick(item.index, e.button === 2);
+                  }}
+                >
+                  {item.pathD ? (
+                    <path
+                      d={item.pathD}
+                      fill={isHidden ? 'transparent' : st.color}
+                      fillOpacity={isHidden ? 0 : st.opacity}
+                      stroke={
+                        isHidden
+                          ? 'rgba(148,163,184,0.35)'
+                          : 'rgba(255,255,255,0.18)'
+                      }
+                      strokeDasharray={isHidden ? '4 3' : undefined}
+                      strokeWidth={1.2}
+                      className="transition-opacity duration-100 group-hover:brightness-110"
+                    />
+                  ) : (
+                    <polygon
+                      points={item.points}
+                      fill={isHidden ? 'transparent' : st.color}
+                      fillOpacity={isHidden ? 0 : st.opacity}
+                      stroke={
+                        isHidden
+                          ? 'rgba(148,163,184,0.35)'
+                          : 'rgba(255,255,255,0.18)'
+                      }
+                      strokeDasharray={isHidden ? '4 3' : undefined}
+                      strokeWidth={1.2}
+                      className="transition-opacity duration-100 group-hover:brightness-110"
+                    />
+                  )}
+                  {!isHidden &&
+                    st.arrow !== undefined &&
+                    st.arrow !== null &&
+                    item.cx !== undefined &&
+                    item.cy !== undefined && (
+                      <path
+                        d="M 0 -11 L 8 -2 L 3.5 -2 L 3.5 10 L -3.5 10 L -3.5 -2 L -8 -2 Z"
+                        fill={
+                          (() => {
+                            const hex = st.color.replace('#', '');
+                            const r = parseInt(hex.slice(0, 2), 16) || 0;
+                            const g = parseInt(hex.slice(2, 4), 16) || 0;
+                            const b = parseInt(hex.slice(4, 6), 16) || 0;
+                            return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.62
+                              ? '#0f172a'
+                              : '#ffffff';
+                          })()
+                        }
+                        fillOpacity={st.opacity}
+                        transform={`translate(${item.cx.toFixed(1)}, ${item.cy.toFixed(1)}) rotate(${st.arrow * 90}) scale(${(item.arrowScale ?? 1).toFixed(2)})`}
+                        pointerEvents="none"
+                      />
+                    )}
+                </g>
+              );
+            })}
+          </g>
+
+          {/* Subtle Face Labels (excluded from transparent PNG export) */}
+          <g data-export-ignore="true" pointerEvents="none">
+            {netData.labels.map((lbl, i) => (
+              <text
+                key={i}
+                x={lbl.x}
+                y={lbl.y}
+                textAnchor="middle"
+                dominantBaseline="central"
+                fill={labelColor}
+                fontSize={puzzleType === 'megaminx' ? 11 : 13}
+                fontWeight={600}
+                fontFamily="JetBrains Mono, monospace"
+                opacity={0.78}
+              >
+                {lbl.text}
+              </text>
+            ))}
+          </g>
+        </svg>
+      </div>
+    );
+  },
+);
