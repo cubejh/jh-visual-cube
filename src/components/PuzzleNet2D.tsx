@@ -861,33 +861,7 @@ export const PuzzleNet2D = forwardRef<PuzzleNet2DHandle, PuzzleNet2DProps>(
             })}
           </g>
 
-          {/* Subtle Face Labels (excluded from transparent PNG export) */}
-          <g data-export-ignore="true" pointerEvents="none">
-            {netData.labels.map((lbl, i) => (
-              <text
-                key={i}
-                x={lbl.x}
-                y={lbl.y}
-                textAnchor="middle"
-                dominantBaseline="central"
-                fill={labelColor}
-                fontSize={
-                  lbl.isHeader
-                    ? 16
-                    : puzzleType === 'megaminx'
-                      ? 11
-                      : puzzleType === 'fto'
-                        ? 14
-                        : 13
-                }
-                fontWeight={600}
-                fontFamily="JetBrains Mono, monospace"
-                opacity={lbl.isHeader ? 0.92 : 0.78}
-              >
-                {lbl.text}
-              </text>
-            ))}
-          </g>
+
         </svg>
       </div>
     );
