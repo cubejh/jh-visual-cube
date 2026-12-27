@@ -24,13 +24,13 @@ export const STANDARD_6_PALETTE: PaletteColor[] = [
   { id: 'yellow', code: 'Y', label: '黃 (D)', hex: '#FFD500' },
   { id: 'green', code: 'G', label: '綠 (F)', hex: '#009E60' },
   { id: 'blue', code: 'B', label: '藍 (B)', hex: '#0051BA' },
-  { id: 'red', code: 'R', label: '紅 (R)', hex: '#D92323' },
-  { id: 'orange', code: 'O', label: '橙 (L)', hex: '#FF5800' },
+  { id: 'red', code: 'R', label: '紅 (R)', hex: '#E61C1C' },
+  { id: 'orange', code: 'O', label: '橙 (L)', hex: '#FF6B00' },
 ];
 
 export const PYRAMINX_PALETTE: PaletteColor[] = [
   { id: 'green', code: 'G', label: '綠 (F)', hex: '#009E60' },
-  { id: 'red', code: 'R', label: '紅 (L)', hex: '#D92323' },
+  { id: 'red', code: 'R', label: '紅 (L)', hex: '#E61C1C' },
   { id: 'blue', code: 'B', label: '藍 (R)', hex: '#0051BA' },
   { id: 'yellow', code: 'Y', label: '黃 (D)', hex: '#FFD500' },
 ];
@@ -38,10 +38,10 @@ export const PYRAMINX_PALETTE: PaletteColor[] = [
 export const FTO_PALETTE: PaletteColor[] = [
   { id: 'white', code: 'W', label: '白 (U)', hex: '#F8FAFC' },
   { id: 'green', code: 'G', label: '綠 (F)', hex: '#009E60' },
-  { id: 'red', code: 'R', label: '紅 (R)', hex: '#D92323' },
+  { id: 'red', code: 'R', label: '紅 (R)', hex: '#E61C1C' },
   { id: 'purple', code: 'P', label: '紫 (L)', hex: '#9333EA' },
   { id: 'gray', code: 'S', label: '灰 (BR)', hex: '#525A68' },
-  { id: 'orange', code: 'O', label: '橘 (BL)', hex: '#FF5800' },
+  { id: 'orange', code: 'O', label: '橘 (BL)', hex: '#FF6B00' },
   { id: 'blue', code: 'B', label: '藍 (B)', hex: '#0051BA' },
   { id: 'yellow', code: 'Y', label: '黃 (D)', hex: '#FFD500' },
 ];
@@ -312,7 +312,7 @@ export const PUZZLE_DEFINITIONS: Record<PuzzleType, PuzzleDefinition> = {
   '2x2x3': {
     id: '2x2x3',
     category: 'cuboid',
-    name: '223 長方體',
+    name: '2×2×3',
     shortName: '2×2×3',
     englishName: '2×2×3 Cuboid',
     stickerCount: 32,
@@ -352,7 +352,7 @@ export const PUZZLE_DEFINITIONS: Record<PuzzleType, PuzzleDefinition> = {
   '3x3x2': {
     id: '3x3x2',
     category: 'cuboid',
-    name: '332 骨牌方塊',
+    name: '3×3×2',
     shortName: '3×3×2',
     englishName: '3×3×2 Domino Cuboid',
     stickerCount: 42,
