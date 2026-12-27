@@ -7,14 +7,12 @@ import React, {
 import * as THREE from 'three';
 import {
   getDino4Regions2D,
-  getFisherSide9Regions2D,
-  getFisherTop9Regions2D,
   getMegaminx11Regions2D,
   getSkewb5Regions2D,
   getTriangle9SubFaces2D,
   insetPolygon,
 } from '../three/shapeUtils';
-import { BodyStyle, PuzzleType, StickerState } from '../types/puzzle';
+import { PuzzleType, StickerState } from '../types/puzzle';
 
 export interface PuzzleNet2DHandle {
   exportPng: (resolution: number) => Promise<string | null>;
@@ -22,9 +20,10 @@ export interface PuzzleNet2DHandle {
 
 interface PuzzleNet2DProps {
   puzzleType: PuzzleType;
-  bodyStyle: BodyStyle;
   stickers: StickerState[];
   onStickerClick: (index: number, isSecondary?: boolean) => void;
+  compact?: boolean;
+  lang?: 'zh' | 'en';
 }
 
 interface SvgPolygonItem {
@@ -40,6 +39,7 @@ interface NetFaceLabel {
   text: string;
   x: number;
   y: number;
+  isHeader?: boolean;
 }
 
 interface NetGeometryData {
@@ -407,70 +407,77 @@ function buildPyraminxNet(): NetGeometryData {
   };
 }
 
-function buildFTONet(): NetGeometryData {
-  // 8 triangular faces matching standard FTO order: U, F, R, L, BR, BL, B, D
-  const side = 152;
-  const h = (side * Math.sqrt(3)) / 2;
-  const gapX = 24;
-  const padX = 42;
-  const padY = 46;
+function buildFTONet(lang: 'zh' | 'en' = 'zh'): NetGeometryData {
+  // csTimer-style dual square layout: Left = Front (+Z), Right = Back after y2 (-Z)
+  // Exact 1-to-1 vertex mapping matching buildFTO in src/three/puzzleBuilder.ts
+  const r = 138;
+  const sqSize = r * 2;
+  const gapX = 46;
+  const padX = 28;
+  const padTop = 44;
+  const padBottom = 22;
 
-  // Col 1 places U (▽) directly above F (△) touching at the front vertex
-  const cols: { top: { id: string; up: boolean }; bot: { id: string; up: boolean } }[] = [
-    { top: { id: 'L', up: true }, bot: { id: 'BL', up: false } },
-    { top: { id: 'U', up: false }, bot: { id: 'F', up: true } },
-    { top: { id: 'R', up: true }, bot: { id: 'BR', up: false } },
-    { top: { id: 'B', up: false }, bot: { id: 'D', up: true } },
-  ];
-  const faceOrder = ['U', 'F', 'R', 'L', 'BR', 'BL', 'B', 'D'];
+  const cL = new THREE.Vector2(padX + r, padTop + r);
+  const cR = new THREE.Vector2(padX + sqSize + gapX + r, padTop + r);
+
+  // Front view (+Z facing viewer: +X right, +Y up -> SVG -Y up)
+  const F_C = cL;
+  const F_TL = new THREE.Vector2(cL.x - r, cL.y - r); // V_UL
+  const F_TR = new THREE.Vector2(cL.x + r, cL.y - r); // V_UR
+  const F_BL = new THREE.Vector2(cL.x - r, cL.y + r); // V_DL
+  const F_BR = new THREE.Vector2(cL.x + r, cL.y + r); // V_DR
+
+  // Back view after y2 ((x,y,z) -> (-x,y,-z))
+  const B_C = cR;
+  const B_TL = new THREE.Vector2(cR.x - r, cR.y - r); // V_UR
+  const B_TR = new THREE.Vector2(cR.x + r, cR.y - r); // V_UL
+  const B_BL = new THREE.Vector2(cR.x - r, cR.y + r); // V_DR
+  const B_BR = new THREE.Vector2(cR.x + r, cR.y + r); // V_DL
 
   const faceTriangles = new Map<
     string,
     { vTop: THREE.Vector2; vLeft: THREE.Vector2; vRight: THREE.Vector2 }
-  >();
+  >([
+    // Front 4 faces around V_F
+    ['U', { vTop: F_C, vLeft: F_TR, vRight: F_TL }],
+    ['F', { vTop: F_C, vLeft: F_BL, vRight: F_BR }],
+    ['R', { vTop: F_TR, vLeft: F_C, vRight: F_BR }],
+    ['L', { vTop: F_TL, vLeft: F_BL, vRight: F_C }],
+    // Back 4 faces around V_B (after y2)
+    ['B', { vTop: B_C, vLeft: B_TR, vRight: B_TL }],
+    ['D', { vTop: B_C, vLeft: B_BL, vRight: B_BR }],
+    ['BR', { vTop: B_TL, vLeft: B_BL, vRight: B_C }],
+    ['BL', { vTop: B_TR, vLeft: B_C, vRight: B_BR }],
+  ]);
 
-  for (let col = 0; col < 4; col++) {
-    const xLeft = padX + col * (side + gapX);
-    const xMid = xLeft + side / 2;
-    const xRight = xLeft + side;
-    const yTop = padY;
-    const yMid = padY + h;
-    const yBot = padY + 2 * h;
+  // Order matches FTO_FACES: U, F, R, L, BR, BL, B, D
+  const faceOrder = ['U', 'F', 'R', 'L', 'BR', 'BL', 'B', 'D'];
 
-    const topCfg = cols[col].top;
-    if (topCfg.up) {
-      faceTriangles.set(topCfg.id, {
-        vTop: new THREE.Vector2(xMid, yTop),
-        vLeft: new THREE.Vector2(xLeft, yMid),
-        vRight: new THREE.Vector2(xRight, yMid),
-      });
-    } else {
-      faceTriangles.set(topCfg.id, {
-        vTop: new THREE.Vector2(xMid, yMid),
-        vLeft: new THREE.Vector2(xRight, yTop),
-        vRight: new THREE.Vector2(xLeft, yTop),
-      });
-    }
-
-    const botCfg = cols[col].bot;
-    if (botCfg.up) {
-      faceTriangles.set(botCfg.id, {
-        vTop: new THREE.Vector2(xMid, yMid),
-        vLeft: new THREE.Vector2(xLeft, yBot),
-        vRight: new THREE.Vector2(xRight, yBot),
-      });
-    } else {
-      faceTriangles.set(botCfg.id, {
-        vTop: new THREE.Vector2(xMid, yBot),
-        vLeft: new THREE.Vector2(xRight, yMid),
-        vRight: new THREE.Vector2(xLeft, yMid),
-      });
-    }
-  }
-
-  const bgShapes: NetGeometryData['bgShapes'] = [];
+  const bgShapes: NetGeometryData['bgShapes'] = [
+    {
+      type: 'rect',
+      dOrPoints: '',
+      x: cL.x - r - 4,
+      y: cL.y - r - 4,
+      w: sqSize + 8,
+      h: sqSize + 8,
+      rx: 10,
+    },
+    {
+      type: 'rect',
+      dOrPoints: '',
+      x: cR.x - r - 4,
+      y: cR.y - r - 4,
+      w: sqSize + 8,
+      h: sqSize + 8,
+      rx: 10,
+    },
+  ];
   const stickers: SvgPolygonItem[] = [];
-  const labels: NetFaceLabel[] = [];
+  const labels: NetFaceLabel[] = [
+    { text: lang === 'zh' ? '正面' : 'Front', x: cL.x, y: padTop - 22, isHeader: true },
+    { text: 'y2', x: cR.x, y: padTop - 22, isHeader: true },
+  ];
 
   let idx = 0;
   for (const id of faceOrder) {
@@ -488,17 +495,17 @@ function buildFTONet(): NetGeometryData {
 
     const subTris = getTriangle9SubFaces2D(f.vTop, f.vLeft, f.vRight);
     for (const tri of subTris) {
-      const insetTri = insetPolygon(tri, 3.6);
+      const insetTri = insetPolygon(tri, 3.8);
       stickers.push({
         index: idx++,
         points: ptsToStr(insetTri),
-        pathD: roundedPolyPathD(insetTri, 4),
+        pathD: roundedPolyPathD(insetTri, 3.5),
       });
     }
   }
 
-  const width = padX * 2 + 4 * side + 3 * gapX;
-  const height = padY * 2 + 2 * h;
+  const width = padX * 2 + sqSize * 2 + gapX;
+  const height = padTop + sqSize + padBottom;
   return {
     viewBox: `0 0 ${width} ${height}`,
     width,
@@ -630,10 +637,13 @@ function buildMegaminxNet(): NetGeometryData {
 }
 
 export const PuzzleNet2D = forwardRef<PuzzleNet2DHandle, PuzzleNet2DProps>(
-  function PuzzleNet2D({ puzzleType, bodyStyle, stickers, onStickerClick }, ref) {
+  function PuzzleNet2D(
+    { puzzleType, stickers, onStickerClick, compact = false, lang = 'zh' },
+    ref,
+  ) {
     const svgRef = useRef<SVGSVGElement | null>(null);
 
-    const netData = useMemo<NetGeometryData>(() => {
+    const netData = useMemo<NetGeometryData | null>(() => {
       switch (puzzleType) {
         case '2x2':
           return buildCuboidNet(2, 2, 2);
@@ -655,28 +665,24 @@ export const PuzzleNet2D = forwardRef<PuzzleNet2DHandle, PuzzleNet2DProps>(
         case 'skewb':
           return buildPolygonCubeNet((_faceId, half) => getSkewb5Regions2D(half));
         case 'fisher':
-          return buildPolygonCubeNet((faceId, half) =>
-            faceId === 'U' || faceId === 'D'
-              ? getFisherTop9Regions2D(half)
-              : getFisherSide9Regions2D(half),
-          );
+          return null;
         case 'ivy':
           return buildIvyNet();
         case 'pyraminx':
           return buildPyraminxNet();
         case 'fto':
-          return buildFTONet();
+          return buildFTONet(lang);
         case 'dino':
           return buildPolygonCubeNet((_faceId, half) => getDino4Regions2D(half));
         case 'megaminx':
           return buildMegaminxNet();
       }
-    }, [puzzleType]);
+    }, [puzzleType, lang]);
 
     useImperativeHandle(ref, () => ({
       exportPng: async (resolution: number) => {
         const svgEl = svgRef.current;
-        if (!svgEl) return null;
+        if (!svgEl || !netData) return null;
 
         const clone = svgEl.cloneNode(true) as SVGSVGElement;
         // Hide face labels if needed? Keeping subtle labels or clean stickers — actually removing labels for clean diagram PNG or keeping? Let's keep stickers crisp and remove small UI guide labels on export so PNG looks pure!
@@ -717,26 +723,34 @@ export const PuzzleNet2D = forwardRef<PuzzleNet2DHandle, PuzzleNet2DProps>(
       },
     }));
 
-    const bodyFill =
-      bodyStyle === 'white'
-        ? '#e2e8f0'
-        : bodyStyle === 'stickerless'
-          ? '#1e293b'
-          : '#11141a';
-    const bodyStroke =
-      bodyStyle === 'white'
-        ? '#cbd5e1'
-        : bodyStyle === 'stickerless'
-          ? '#334155'
-          : '#262b36';
-    const labelColor = bodyStyle === 'white' ? '#475569' : '#94a3b8';
+    const bodyFill = '#11141a';
+    const bodyStroke = '#262b36';
+    const labelColor = '#94a3b8';
+
+    if (!netData) {
+      return (
+        <div className="w-full h-full flex items-center justify-center p-4 text-xs text-neutral-400">
+          {lang === 'zh' ? '此方塊不支援展開圖' : 'Net view is not supported for this puzzle'}
+        </div>
+      );
+    }
 
     return (
-      <div className="w-full h-full flex items-center justify-center p-6 sm:p-10 pb-36">
+      <div
+        className={
+          compact
+            ? 'w-full h-full flex items-center justify-center'
+            : 'w-full h-full flex items-center justify-center p-6 sm:p-10 pb-36'
+        }
+      >
         <svg
           ref={svgRef}
           viewBox={netData.viewBox}
-          className="max-w-full max-h-full w-auto h-auto drop-shadow-[0_20px_40px_rgba(0,0,0,0.45)] select-none"
+          className={
+            compact
+              ? 'max-w-full max-h-full w-auto h-auto select-none'
+              : 'max-w-full max-h-full w-auto h-auto drop-shadow-[0_20px_40px_rgba(0,0,0,0.45)] select-none'
+          }
           onContextMenu={(e) => e.preventDefault()}
         >
           {/* Body backing plates */}
@@ -848,10 +862,18 @@ export const PuzzleNet2D = forwardRef<PuzzleNet2DHandle, PuzzleNet2DProps>(
                 textAnchor="middle"
                 dominantBaseline="central"
                 fill={labelColor}
-                fontSize={puzzleType === 'megaminx' ? 11 : 13}
+                fontSize={
+                  lbl.isHeader
+                    ? 16
+                    : puzzleType === 'megaminx'
+                      ? 11
+                      : puzzleType === 'fto'
+                        ? 14
+                        : 13
+                }
                 fontWeight={600}
                 fontFamily="JetBrains Mono, monospace"
-                opacity={0.78}
+                opacity={lbl.isHeader ? 0.92 : 0.78}
               >
                 {lbl.text}
               </text>

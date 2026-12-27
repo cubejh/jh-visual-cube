@@ -5,6 +5,7 @@ import {
   Compass,
   Download,
   Eraser,
+  LayoutGrid,
   Lightbulb,
   LightbulbOff,
   PanelLeftClose,
@@ -102,7 +103,7 @@ export default function App() {
   const [puzzleType, setPuzzleType] = useState<PuzzleType>('3x3');
   const [viewMode, setViewMode] = useState<ViewMode>('3d');
   const [backdropMode, setBackdropMode] = useState<BackdropMode>('checker-dark');
-  const [lightingEnabled, setLightingEnabled] = useState<boolean>(true);
+  const [lightingEnabled, setLightingEnabled] = useState<boolean>(false);
 
   const [puzzleStickers, setPuzzleStickers] = useState<
     Record<PuzzleType, StickerState[]>
@@ -160,6 +161,7 @@ export default function App() {
 
   // UI state
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
+  const [miniNetOpen, setMiniNetOpen] = useState<boolean>(false);
   const [textModalOpen, setTextModalOpen] = useState<boolean>(false);
   const [presetMenuOpen, setPresetMenuOpen] = useState<boolean>(false);
   const [algInput, setAlgInput] = useState<string>('');
@@ -172,6 +174,7 @@ export default function App() {
 
   const definition = PUZZLE_DEFINITIONS[puzzleType];
   const activeStickers = puzzleStickers[puzzleType];
+  const isNetSupported = puzzleType !== 'fisher';
   const isColoringMode =
     toolMode === 'paint' || toolMode === 'eyedropper' || toolMode === 'eraser';
 
@@ -466,6 +469,7 @@ export default function App() {
   };
 
   const handleSwitchView = (nextView: ViewMode) => {
+    if (nextView === 'net' && !isNetSupported) return;
     setViewMode(nextView);
     if (nextView === 'net') return;
     if (nextView === 'top') {
@@ -682,6 +686,9 @@ export default function App() {
                   fisherUndoRef.current = [];
                 }
                 setPuzzleType(nextId);
+                if (nextId === 'fisher' && viewMode === 'net') {
+                  setViewMode('3d');
+                }
               }
               setPresetMenuOpen(false);
             }}
@@ -787,27 +794,50 @@ export default function App() {
             {/* Sidebar Body */}
             <div className="flex-1 overflow-y-auto p-3 space-y-3.5">
               {/* View Tabs */}
-              <div className="grid grid-cols-3 gap-1 p-0.5 rounded-md bg-[#111317] border border-white/10">
-                {(
-                  [
-                    ['3d', '3D'],
-                    ['top', isZh ? '俯視圖' : 'Top'],
-                    ['net', isZh ? '展開圖' : 'Net'],
-                  ] as [ViewMode, string][]
-                ).map(([mode, label]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => handleSwitchView(mode)}
-                    className={`py-1.5 rounded text-xs font-medium transition-colors cursor-pointer ${
-                      viewMode === mode
-                        ? 'bg-white/12 text-white'
-                        : 'text-neutral-400 hover:text-neutral-200'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+              <div className="space-y-1">
+                <div className="grid grid-cols-3 gap-1 p-0.5 rounded-md bg-[#111317] border border-white/10">
+                  {(
+                    [
+                      ['3d', '3D'],
+                      ['top', isZh ? '俯視圖' : 'Top'],
+                      ['net', isZh ? '展開圖' : 'Net'],
+                    ] as [ViewMode, string][]
+                  ).map(([mode, label]) => {
+                    const isDisabled = mode === 'net' && !isNetSupported;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        disabled={isDisabled}
+                        aria-disabled={isDisabled}
+                        title={
+                          isDisabled
+                            ? isZh
+                              ? '費雪方塊不支援展開圖'
+                              : 'Net view is not supported for Fisher Cube'
+                            : undefined
+                        }
+                        onClick={() => handleSwitchView(mode)}
+                        className={`py-1.5 rounded text-xs font-medium transition-colors ${
+                          isDisabled
+                            ? 'text-neutral-600 cursor-not-allowed opacity-60'
+                            : viewMode === mode
+                              ? 'bg-white/12 text-white cursor-pointer'
+                              : 'text-neutral-400 hover:text-neutral-200 cursor-pointer'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {!isNetSupported && (
+                  <p className="text-[11px] text-neutral-400 px-1">
+                    {isZh
+                      ? '費雪方塊不支援展開圖'
+                      : 'Net view is not supported for Fisher Cube'}
+                  </p>
+                )}
               </div>
 
               {/* Primary Mode Tabs: 1. 轉動方塊 (Default), 2. 旋轉視角, 3. 上色 */}
@@ -1373,15 +1403,14 @@ export default function App() {
             <PuzzleNet2D
               ref={net2DRef}
               puzzleType={puzzleType}
-              bodyStyle="black"
               stickers={activeStickers}
               onStickerClick={handleStickerClick}
+              lang={lang}
             />
           ) : (
             <PuzzleViewport3D
               ref={viewport3DRef}
               puzzleType={puzzleType}
-              bodyStyle="black"
               stickers={activeStickers}
               fisherPoses={puzzleType === 'fisher' ? fisherPoses : undefined}
               toolMode={toolMode}
@@ -1406,6 +1435,60 @@ export default function App() {
           )}
 
 
+
+          {viewMode !== 'net' && (
+            <div className="absolute bottom-3 right-3 z-20">
+              {miniNetOpen ? (
+                <div className="w-[320px] sm:w-[390px] rounded-lg bg-[#16191e]/95 border border-white/15 shadow-2xl overflow-hidden">
+                  <div className="flex items-center justify-between px-3 py-1.5 border-b border-white/10">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-200">
+                      <LayoutGrid className="w-3.5 h-3.5 text-neutral-400" />
+                      {isZh ? '展開圖' : 'Net'}
+                      <span className="text-[11px] text-neutral-500">
+                        {isZh ? definition.shortName : definition.englishName}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setMiniNetOpen(false)}
+                      title={isZh ? '收合展開圖' : 'Collapse net view'}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs text-neutral-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
+                    >
+                      <ChevronDown className="w-3.5 h-3.5" />
+                      {isZh ? '收合' : 'Hide'}
+                    </button>
+                  </div>
+                  <div className="h-[190px] sm:h-[220px] p-2.5 flex items-center justify-center bg-[#111317]/80">
+                    {isNetSupported ? (
+                      <PuzzleNet2D
+                        compact
+                        lang={lang}
+                        puzzleType={puzzleType}
+                        stickers={activeStickers}
+                        onStickerClick={handleStickerClick}
+                      />
+                    ) : (
+                      <p className="text-xs text-neutral-400">
+                        {isZh
+                          ? '費雪方塊不支援展開圖'
+                          : 'Net view is not supported for Fisher Cube'}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setMiniNetOpen(true)}
+                  title={isZh ? '展開小工具盒：展開圖' : 'Open net toolbox'}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#16191e]/95 hover:bg-[#1e2229] border border-white/15 text-xs font-medium text-neutral-200 transition-colors cursor-pointer"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  {isZh ? '展開圖' : 'Net'}
+                </button>
+              )}
+            </div>
+          )}
 
           {toastMsg && (
             <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 px-3 py-1.5 rounded-md bg-[#16191e] border border-white/15 text-xs text-neutral-100 whitespace-nowrap">

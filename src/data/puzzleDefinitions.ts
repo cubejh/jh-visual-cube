@@ -151,8 +151,8 @@ function buildNxNCheckerboard(n: number): StickerState[] {
     '#FFD500': '#F8FAFC',
     '#009E60': '#0051BA',
     '#0051BA': '#009E60',
-    '#D92323': '#FF5800',
-    '#FF5800': '#D92323',
+    '#E61C1C': '#FF6B00',
+    '#FF6B00': '#E61C1C',
   };
   const count = n * n;
   return solved.map((s, idx) => {
@@ -449,7 +449,7 @@ export const PUZZLE_DEFINITIONS: Record<PuzzleType, PuzzleDefinition> = {
         buildStickers: () => {
           const s = makeAllGrayStickers(36);
           for (let i = 27; i < 36; i++) s[i] = { color: '#FFD500', opacity: 1 };
-          const faceColors = ['#009E60', '#D92323', '#0051BA'];
+          const faceColors = ['#009E60', '#E61C1C', '#0051BA'];
           for (let f = 0; f < 3; f++) {
             for (let k = 4; k < 9; k++) {
               s[f * 9 + k] = { color: faceColors[f], opacity: 1 };
@@ -713,8 +713,8 @@ export function buildCharLookup(def: PuzzleDefinition): Map<string, StickerState
     map.set('D', { color: '#FFD500', opacity: 1 });
     map.set('F', { color: '#009E60', opacity: 1 });
     map.set('B', { color: '#0051BA', opacity: 1 });
-    map.set('R', { color: '#D92323', opacity: 1 });
-    map.set('L', { color: '#FF5800', opacity: 1 });
+    map.set('R', { color: '#E61C1C', opacity: 1 });
+    map.set('L', { color: '#FF6B00', opacity: 1 });
   }
   map.set('X', { color: GRAY_MASK_COLOR.hex, opacity: 1 });
   map.set('N', { color: GRAY_MASK_COLOR.hex, opacity: 1 });

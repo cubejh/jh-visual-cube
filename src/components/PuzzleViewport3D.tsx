@@ -25,7 +25,6 @@ import {
   TurnMoveSpec,
 } from '../three/puzzleMoves';
 import {
-  BodyStyle,
   CameraAngles,
   CameraPreset,
   FisherPiecePose,
@@ -44,7 +43,6 @@ export interface PuzzleViewport3DHandle {
 
 interface PuzzleViewport3DProps {
   puzzleType: PuzzleType;
-  bodyStyle: BodyStyle;
   stickers: StickerState[];
   fisherPoses?: FisherPiecePose[];
   toolMode: ToolMode;
@@ -101,12 +99,11 @@ export const PuzzleViewport3D = forwardRef<
 >(function PuzzleViewport3D(
   {
     puzzleType,
-    bodyStyle,
     stickers,
     fisherPoses,
     toolMode,
     dragPaintMode,
-    lightingEnabled = true,
+    lightingEnabled = false,
     onStickerClick,
     onTurnCommit,
     onHoverSticker,
@@ -1024,7 +1021,7 @@ export const PuzzleViewport3D = forwardRef<
       toolMode === 'paint' && dragPaintMode ? 'crosshair' : 'grab';
   }, [dragPaintMode, toolMode]);
 
-  // Rebuild puzzle geometry when puzzleType or bodyStyle changes
+  // Rebuild puzzle geometry when puzzleType changes
   useEffect(() => {
     const eng = engineRef.current;
     if (!eng) return;
@@ -1040,7 +1037,6 @@ export const PuzzleViewport3D = forwardRef<
 
     const built = buildPuzzleModel(
       puzzleType,
-      bodyStyle,
       stickersRef.current,
       puzzleType === 'fisher' ? fisherPosesRef.current : undefined,
     );
@@ -1058,7 +1054,7 @@ export const PuzzleViewport3D = forwardRef<
       eng.renderer.compile(eng.scene, eng.camera);
     }
     eng.requestRender();
-  }, [puzzleType, bodyStyle]);
+  }, [puzzleType]);
 
   // Toggle lighting / flat unlit true-color mode without rebuilding geometry or resetting view
   useEffect(() => {

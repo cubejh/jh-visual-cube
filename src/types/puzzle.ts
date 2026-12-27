@@ -20,8 +20,6 @@ export type Lang = 'zh' | 'en';
 
 export type ViewMode = '3d' | 'top' | 'net';
 
-export type BodyStyle = 'black' | 'white' | 'stickerless';
-
 export type BackdropMode = 'studio-dark' | 'studio-light' | 'checker-dark' | 'checker-light';
 
 export type CameraPreset = 'iso-ufr' | 'iso-ubl' | 'top-oll' | 'front' | 'bottom' | 'reset';

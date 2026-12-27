@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import {
   ArrowDirection,
-  BodyStyle,
   FisherPiecePose,
   PuzzleType,
   StickerState,
@@ -98,25 +97,7 @@ const CUBE_FACE_FRAMES: FaceFrame[] = [
   },
 ];
 
-function createBodyMaterial(bodyStyle: BodyStyle): THREE.MeshPhysicalMaterial {
-  if (bodyStyle === 'white') {
-    return new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#eef2f6'),
-      roughness: 0.28,
-      metalness: 0.02,
-      clearcoat: 0.45,
-      clearcoatRoughness: 0.18,
-    });
-  }
-  if (bodyStyle === 'stickerless') {
-    // Deep recessed primary/graphite seam shadow between colored caps
-    return new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#1a1d24'),
-      roughness: 0.5,
-      metalness: 0.05,
-      clearcoat: 0.1,
-    });
-  }
+function createBodyMaterial(): THREE.MeshPhysicalMaterial {
   // Black ABS speedcube plastic
   return new THREE.MeshPhysicalMaterial({
     color: new THREE.Color('#161920'),
@@ -215,15 +196,14 @@ function normalizeTileTopUVs(geo: THREE.BufferGeometry, tileSize: number): void 
   uv.needsUpdate = true;
 }
 
-function createStickerMaterial(state: StickerState, bodyStyle: BodyStyle): THREE.MeshPhysicalMaterial {
-  const isStickerless = bodyStyle === 'stickerless';
+function createStickerMaterial(state: StickerState): THREE.MeshPhysicalMaterial {
   const hasArrow = state.arrow !== undefined && state.arrow !== null;
   const mat = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(hasArrow ? '#ffffff' : state.color),
     map: hasArrow ? getArrowCanvasTexture(state.color, state.arrow!) : null,
-    roughness: isStickerless ? 0.18 : 0.15,
+    roughness: 0.15,
     metalness: 0.0,
-    clearcoat: isStickerless ? 0.85 : 0.75,
+    clearcoat: 0.75,
     clearcoatRoughness: 0.12,
     ior: 1.49,
     transparent: state.opacity < 0.999,
@@ -329,7 +309,6 @@ function buildCuboid(
   nx: number,
   ny: number,
   nz: number,
-  bodyStyle: BodyStyle,
   stickers: StickerState[],
   geometriesToDispose: THREE.BufferGeometry[],
   materialsToDispose: THREE.Material[],
@@ -351,15 +330,14 @@ function buildCuboid(
   const totalH = ny * pitch;
   const totalD = nz * pitch;
 
-  const isStickerless = bodyStyle === 'stickerless';
-  const cubieSize = isStickerless ? pitch * 0.92 : pitch * 0.962;
-  const cubieRadius = isStickerless ? pitch * 0.11 : pitch * 0.115;
+  const cubieSize = pitch * 0.962;
+  const cubieRadius = pitch * 0.115;
 
   const boxSegs = maxDim >= 5 ? 3 : 4;
   const cubieGeo = new RoundedBoxGeometry(cubieSize, cubieSize, cubieSize, boxSegs, cubieRadius);
   geometriesToDispose.push(cubieGeo);
 
-  const bodyMat = createBodyMaterial(bodyStyle);
+  const bodyMat = createBodyMaterial();
   const coreMat = createCoreMaterial();
   materialsToDispose.push(bodyMat, coreMat);
 
@@ -399,12 +377,12 @@ function buildCuboid(
     }
   }
 
-  const tileSize = isStickerless ? pitch * 0.875 : pitch * 0.77;
-  const tileRadius = isStickerless ? pitch * 0.135 : pitch * 0.105;
+  const tileSize = pitch * 0.77;
+  const tileRadius = pitch * 0.105;
   const tileShape = createRoundedSquareShape(tileSize, tileRadius);
-  const tileDepth = isStickerless ? pitch * 0.042 : pitch * 0.02;
-  const bevelT = isStickerless ? pitch * 0.032 : pitch * 0.015;
-  const bevelS = isStickerless ? pitch * 0.028 : pitch * 0.014;
+  const tileDepth = pitch * 0.009;
+  const bevelT = pitch * 0.005;
+  const bevelS = pitch * 0.006;
 
   const tileGeo = new THREE.ExtrudeGeometry(tileShape, {
     depth: tileDepth,
@@ -428,7 +406,7 @@ function buildCuboid(
     L: { cols: nz, rows: ny, depthSpan: totalW / 2 },
   };
 
-  const insetOffset = isStickerless ? pitch * 0.042 : pitch * 0.018;
+  const insetOffset = pitch * 0.02;
   let stickerIdx = 0;
 
   for (const frame of CUBE_FACE_FRAMES) {
@@ -444,7 +422,7 @@ function buildCuboid(
         const v = (halfRows - row) * pitch;
 
         const st = stickers[stickerIdx] ?? { color: '#F8FAFC', opacity: 1 };
-        const mat = createStickerMaterial(st, bodyStyle);
+        const mat = createStickerMaterial(st);
         materialsToDispose.push(mat);
 
         const mesh = new THREE.Mesh(tileGeo, mat);
@@ -663,7 +641,6 @@ function computeConvexCentroid(faces: THREE.Vector3[][]): THREE.Vector3 {
 }
 
 function buildSkewb(
-  bodyStyle: BodyStyle,
   stickers: StickerState[],
   geometriesToDispose: THREE.BufferGeometry[],
   materialsToDispose: THREE.Material[],
@@ -680,9 +657,8 @@ function buildSkewb(
 
   const size = 2.36;
   const half = size / 2;
-  const isStickerless = bodyStyle === 'stickerless';
 
-  const bodyMat = createBodyMaterial(bodyStyle);
+  const bodyMat = createBodyMaterial();
   const coreMat = createCoreMaterial();
   materialsToDispose.push(bodyMat, coreMat);
 
@@ -696,7 +672,7 @@ function buildSkewb(
   const centerGroups = new Map<string, { grp: THREE.Group; center: THREE.Vector3 }>();
   const cornerGroups = new Map<string, { grp: THREE.Group; center: THREE.Vector3 }>();
 
-  const chunkRadius = isStickerless ? half * 0.96 : half * 0.985;
+  const chunkRadius = half * 0.985;
   const seam = 0.022; // gap half-width along cut planes
   const bevelPull = 0.038; // subtle chamfer bevel on outer face perimeter
   const innerTaper = 0.36; // truncate sharp inner tips inside core radius
@@ -822,11 +798,11 @@ function buildSkewb(
   }
 
   // Attach Skewb sticker tiles onto their corresponding solid chunk Group
-  const tileOffset = chunkRadius + (isStickerless ? -0.015 : 0.002);
+  const tileOffset = chunkRadius + 0.002;
   let stickerIdx = 0;
 
   for (const frame of CUBE_FACE_FRAMES) {
-    const polys = getSkewb5Regions2D(half - (isStickerless ? 0.045 : 0.07));
+    const polys = getSkewb5Regions2D(half - 0.07);
     const basis = makeBasisMatrix(frame.right, frame.up, frame.normal);
     const faceQuat = new THREE.Quaternion().setFromRotationMatrix(basis);
 
@@ -839,24 +815,24 @@ function buildSkewb(
         .addScaledVector(frame.right, c2.x)
         .addScaledVector(frame.up, c2.y);
 
-      const tileVerts = insetPolygon(poly, isStickerless ? 0.032 : 0.06);
-      const tileShape = createRoundedPolygonShape(tileVerts, isStickerless ? 0.065 : 0.055);
+      const tileVerts = insetPolygon(poly, 0.06);
+      const tileShape = createRoundedPolygonShape(tileVerts, 0.055);
       const tileGeo = new THREE.ExtrudeGeometry(tileShape, {
-        depth: isStickerless ? 0.042 : 0.022,
+        depth: 0.008,
         bevelEnabled: true,
-        bevelThickness: isStickerless ? 0.024 : 0.014,
-        bevelSize: isStickerless ? 0.018 : 0.012,
+        bevelThickness: 0.004,
+        bevelSize: 0.006,
         bevelSegments: 4,
         curveSegments: 8,
       });
       geometriesToDispose.push(tileGeo);
 
       const st = stickers[stickerIdx] ?? { color: '#F8FAFC', opacity: 1 };
-      const mat = createStickerMaterial(st, bodyStyle);
+      const mat = createStickerMaterial(st);
       materialsToDispose.push(mat);
 
       const mesh = new THREE.Mesh(tileGeo, mat);
-      mesh.position.copy(frame.normal).multiplyScalar(tileOffset - (isStickerless ? 0.025 : 0));
+      mesh.position.copy(frame.normal).multiplyScalar(chunkRadius - 0.001);
       mesh.quaternion.copy(faceQuat);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -893,7 +869,6 @@ function buildSkewb(
 }
 
 function buildDinoCube(
-  bodyStyle: BodyStyle,
   stickers: StickerState[],
   geometriesToDispose: THREE.BufferGeometry[],
   materialsToDispose: THREE.Material[],
@@ -910,7 +885,7 @@ function buildDinoCube(
 
   const size = 2.36;
   const half = size / 2;
-  const bodyMat = createBodyMaterial(bodyStyle);
+  const bodyMat = createBodyMaterial();
   const coreMat = createCoreMaterial();
   materialsToDispose.push(bodyMat, coreMat);
 
@@ -1029,21 +1004,21 @@ function buildDinoCube(
       const tileVerts = insetPolygon(poly, 0.055);
       const tileShape = createRoundedPolygonShape(tileVerts, 0.045);
       const tileGeo = new THREE.ExtrudeGeometry(tileShape, {
-        depth: 0.022,
+        depth: 0.008,
         bevelEnabled: true,
-        bevelThickness: 0.013,
-        bevelSize: 0.011,
+        bevelThickness: 0.004,
+        bevelSize: 0.006,
         bevelSegments: 4,
         curveSegments: 8,
       });
       geometriesToDispose.push(tileGeo);
 
       const st = stickers[stickerIdx] ?? { color: '#F8FAFC', opacity: 1 };
-      const mat = createStickerMaterial(st, bodyStyle);
+      const mat = createStickerMaterial(st);
       materialsToDispose.push(mat);
 
       const mesh = new THREE.Mesh(tileGeo, mat);
-      mesh.position.copy(frame.normal).multiplyScalar(tileOffset);
+      mesh.position.copy(frame.normal).multiplyScalar(h - 0.001);
       mesh.quaternion.copy(faceQuat);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -1081,7 +1056,6 @@ function buildDinoCube(
 }
 
 function buildFisherCube(
-  bodyStyle: BodyStyle,
   stickers: StickerState[],
   geometriesToDispose: THREE.BufferGeometry[],
   materialsToDispose: THREE.Material[],
@@ -1103,9 +1077,8 @@ function buildFisherCube(
   const half = size / 2;
   const cCut = 0.56 * half; // Diagonal cut offset in (x+z) and (-x+z)
   const yCut = half / 3;
-  const isStickerless = bodyStyle === 'stickerless';
 
-  const bodyMat = createBodyMaterial(bodyStyle);
+  const bodyMat = createBodyMaterial();
   const coreMat = createCoreMaterial();
   materialsToDispose.push(bodyMat, coreMat);
 
@@ -1116,7 +1089,7 @@ function buildFisherCube(
   group.add(coreMesh);
 
   const pieceMap = new Map<string, FisherPieceGroupRef>();
-  const outerBound = isStickerless ? half * 0.96 : half * 0.985;
+  const outerBound = half * 0.985;
   const seamGapXZ = 0.028; // gap along diagonal cut planes
   const seamGapY = 0.018;  // gap along horizontal Y cuts
   const bevelT = 0.022;
@@ -1208,8 +1181,8 @@ function buildFisherCube(
   }
 
   // Classify each of the 54 stickers into its solved (a, y, b) piece group
-  const tileOffset = outerBound + (isStickerless ? -0.015 : 0.004);
-  const polyHalf = half - (isStickerless ? 0.04 : 0.068);
+  const tileOffset = outerBound + 0.004;
+  const polyHalf = half - 0.068;
   let stickerIdx = 0;
 
   const classifyVal = (val: number, threshold: number): -1 | 0 | 1 => {
@@ -1234,24 +1207,24 @@ function buildFisherCube(
         .addScaledVector(frame.right, c2.x)
         .addScaledVector(frame.up, c2.y);
 
-      const tileVerts = insetPolygon(poly, isStickerless ? 0.028 : 0.052);
-      const tileShape = createRoundedPolygonShape(tileVerts, isStickerless ? 0.06 : 0.048);
+      const tileVerts = insetPolygon(poly, 0.052);
+      const tileShape = createRoundedPolygonShape(tileVerts, 0.048);
       const tileGeo = new THREE.ExtrudeGeometry(tileShape, {
-        depth: isStickerless ? 0.042 : 0.022,
+        depth: 0.008,
         bevelEnabled: true,
-        bevelThickness: isStickerless ? 0.022 : 0.014,
-        bevelSize: isStickerless ? 0.016 : 0.012,
+        bevelThickness: 0.004,
+        bevelSize: 0.006,
         bevelSegments: 4,
         curveSegments: 8,
       });
       geometriesToDispose.push(tileGeo);
 
       const st = stickers[stickerIdx] ?? { color: '#F8FAFC', opacity: 1 };
-      const mat = createStickerMaterial(st, bodyStyle);
+      const mat = createStickerMaterial(st);
       materialsToDispose.push(mat);
 
       const mesh = new THREE.Mesh(tileGeo, mat);
-      mesh.position.copy(frame.normal).multiplyScalar(tileOffset - (isStickerless ? 0.024 : 0));
+      mesh.position.copy(frame.normal).multiplyScalar(outerBound - 0.001);
       mesh.quaternion.copy(faceQuat);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -1290,7 +1263,6 @@ function buildFisherCube(
 }
 
 function buildIvyCube(
-  bodyStyle: BodyStyle,
   stickers: StickerState[],
   geometriesToDispose: THREE.BufferGeometry[],
   materialsToDispose: THREE.Material[],
@@ -1307,10 +1279,9 @@ function buildIvyCube(
 
   const size = 2.36;
   const half = size / 2;
-  const isStickerless = bodyStyle === 'stickerless';
-  const bodySize = isStickerless ? size * 0.945 : size * 0.985;
+  const bodySize = size * 0.985;
 
-  const bodyMat = createBodyMaterial(bodyStyle);
+  const bodyMat = createBodyMaterial();
   const coreMat = createCoreMaterial();
   materialsToDispose.push(bodyMat, coreMat);
 
@@ -1330,11 +1301,11 @@ function buildIvyCube(
     B: 'BL-TR',
   };
 
-  const margin = isStickerless ? 0.08 : 0.14;
-  const gap = isStickerless ? 0.055 : 0.11;
-  const depth = isStickerless ? 0.34 : 0.032;
-  const bevelT = isStickerless ? 0.04 : 0.02;
-  const bevelS = isStickerless ? 0.028 : 0.016;
+  const margin = 0.14;
+  const gap = 0.11;
+  const depth = 0.01;
+  const bevelT = 0.005;
+  const bevelS = 0.008;
 
   // Deep solid sculpted slabs so every corner wing and leaf carries its own full body during turns
   const shellMargin = 0.075;
@@ -1382,7 +1353,7 @@ function buildIvyCube(
   };
 
   const shellOffset = bodySize / 2 - shellDepth + 0.02;
-  const tileOffset = isStickerless ? bodySize / 2 - depth + 0.025 : bodySize / 2 + 0.022;
+  const tileOffset = bodySize / 2 + 0.045;
   const centerRadius = bodySize / 2 + 0.022;
   let stickerIdx = 0;
 
@@ -1403,17 +1374,15 @@ function buildIvyCube(
       const pieceGrp = new THREE.Group();
       group.add(pieceGrp);
 
-      if (!isStickerless) {
-        const sMesh = new THREE.Mesh(shellGeos[i], bodyMat);
-        sMesh.position.copy(frame.normal).multiplyScalar(shellOffset);
-        sMesh.quaternion.copy(faceQuat);
-        sMesh.castShadow = true;
-        sMesh.receiveShadow = true;
-        pieceGrp.add(sMesh);
-      }
+      const sMesh = new THREE.Mesh(shellGeos[i], bodyMat);
+      sMesh.position.copy(frame.normal).multiplyScalar(shellOffset);
+      sMesh.quaternion.copy(faceQuat);
+      sMesh.castShadow = true;
+      sMesh.receiveShadow = true;
+      pieceGrp.add(sMesh);
 
       const st = stickers[stickerIdx] ?? { color: '#F8FAFC', opacity: 1 };
-      const mat = createStickerMaterial(st, bodyStyle);
+      const mat = createStickerMaterial(st);
       materialsToDispose.push(mat);
 
       const mesh = new THREE.Mesh(tileGeos[i], mat);
@@ -1449,7 +1418,6 @@ function buildIvyCube(
 }
 
 function buildPyraminx(
-  bodyStyle: BodyStyle,
   stickers: StickerState[],
   geometriesToDispose: THREE.BufferGeometry[],
   materialsToDispose: THREE.Material[],
@@ -1478,9 +1446,8 @@ function buildPyraminx(
   const stickerMeshes: THREE.Mesh[] = [];
   const stickerMeta: StickerGeoMeta[] = [];
   const movablePieces: MovablePiece[] = [];
-  const isStickerless = bodyStyle === 'stickerless';
 
-  const bodyMat = createBodyMaterial(bodyStyle);
+  const bodyMat = createBodyMaterial();
   const coreMat = createCoreMaterial();
   materialsToDispose.push(bodyMat, coreMat);
 
@@ -1579,8 +1546,8 @@ function buildPyraminx(
     const subTris = getTriangle9SubFaces2D(to2D(face.vTop), to2D(face.vLeft), to2D(face.vRight));
     const faceQuat = new THREE.Quaternion().setFromRotationMatrix(makeBasisMatrix(right, up, normal));
 
-    const tileInset = (isStickerless ? 0.036 : 0.068) * stickerScale;
-    const tileCornerR = (isStickerless ? 0.075 : 0.065) * stickerScale;
+    const tileInset = 0.068 * stickerScale;
+    const tileCornerR = 0.065 * stickerScale;
 
     for (const tri of subTris) {
       const c2 = averageVec2(tri);
@@ -1593,21 +1560,21 @@ function buildPyraminx(
       const tileVerts = insetPolygon(tri, tileInset);
       const tileShape = createRoundedPolygonShape(tileVerts, tileCornerR);
       const tileGeo = new THREE.ExtrudeGeometry(tileShape, {
-        depth: isStickerless ? 0.045 : 0.024,
+        depth: 0.009,
         bevelEnabled: true,
-        bevelThickness: isStickerless ? 0.026 : 0.015,
-        bevelSize: isStickerless ? 0.02 : 0.013,
+        bevelThickness: 0.004,
+        bevelSize: 0.006,
         bevelSegments: 4,
         curveSegments: 8,
       });
       geometriesToDispose.push(tileGeo);
 
       const st = stickers[stickerIdx] ?? { color: '#F8FAFC', opacity: 1 };
-      const mat = createStickerMaterial(st, bodyStyle);
+      const mat = createStickerMaterial(st);
       materialsToDispose.push(mat);
 
       const mesh = new THREE.Mesh(tileGeo, mat);
-      mesh.position.copy(faceCenter).addScaledVector(normal, isStickerless ? -0.02 : 0.008);
+      mesh.position.copy(faceCenter).addScaledVector(normal, -0.006);
       mesh.quaternion.copy(faceQuat);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -1644,7 +1611,6 @@ function buildPyraminx(
 }
 
 function buildFTO(
-  bodyStyle: BodyStyle,
   stickers: StickerState[],
   geometriesToDispose: THREE.BufferGeometry[],
   materialsToDispose: THREE.Material[],
@@ -1681,9 +1647,8 @@ function buildFTO(
   const stickerMeshes: THREE.Mesh[] = [];
   const stickerMeta: StickerGeoMeta[] = [];
   const movablePieces: MovablePiece[] = [];
-  const isStickerless = bodyStyle === 'stickerless';
 
-  const bodyMat = createBodyMaterial(bodyStyle);
+  const bodyMat = createBodyMaterial();
   const coreMat = createCoreMaterial();
   materialsToDispose.push(bodyMat, coreMat);
 
@@ -1745,8 +1710,8 @@ function buildFTO(
   // Assign each of the 72 stickers to its closest solid outer chunk and create only owned chunks
   const scaleFactor = 0.85;
   let stickerIdx = 0;
-  const tileInset = (isStickerless ? 0.032 : 0.068) * scaleFactor;
-  const tileCornerR = (isStickerless ? 0.075 : 0.065) * scaleFactor;
+  const tileInset = 0.068 * scaleFactor;
+  const tileCornerR = 0.065 * scaleFactor;
 
   for (const face of faces) {
     const faceCenter = new THREE.Vector3()
@@ -1780,23 +1745,23 @@ function buildFTO(
       const tileVerts = insetPolygon(tri, tileInset);
       const tileShape = createRoundedPolygonShape(tileVerts, tileCornerR);
       const tileGeo = new THREE.ExtrudeGeometry(tileShape, {
-        depth: (isStickerless ? 0.042 : 0.024) * scaleFactor,
+        depth: 0.008 * scaleFactor,
         bevelEnabled: true,
-        bevelThickness: (isStickerless ? 0.024 : 0.015) * scaleFactor,
-        bevelSize: (isStickerless ? 0.018 : 0.013) * scaleFactor,
+        bevelThickness: 0.004 * scaleFactor,
+        bevelSize: 0.006 * scaleFactor,
         bevelSegments: 4,
         curveSegments: 8,
       });
       geometriesToDispose.push(tileGeo);
 
       const st = stickers[stickerIdx] ?? { color: '#F8FAFC', opacity: 1 };
-      const mat = createStickerMaterial(st, bodyStyle);
+      const mat = createStickerMaterial(st);
       materialsToDispose.push(mat);
 
       const mesh = new THREE.Mesh(tileGeo, mat);
       mesh.position
         .copy(faceCenter)
-        .addScaledVector(normal, (isStickerless ? -0.02 : 0.002) * scaleFactor);
+        .addScaledVector(normal, -0.007);
       mesh.quaternion.copy(faceQuat);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -1849,7 +1814,6 @@ function buildFTO(
 }
 
 function buildMegaminx(
-  bodyStyle: BodyStyle,
   stickers: StickerState[],
   geometriesToDispose: THREE.BufferGeometry[],
   materialsToDispose: THREE.Material[],
@@ -1863,9 +1827,8 @@ function buildMegaminx(
   const stickerMeshes: THREE.Mesh[] = [];
   const stickerMeta: StickerGeoMeta[] = [];
   const movablePieces: MovablePiece[] = [];
-  const isStickerless = bodyStyle === 'stickerless';
 
-  const bodyMat = createBodyMaterial(bodyStyle);
+  const bodyMat = createBodyMaterial();
   const coreMat = createCoreMaterial();
   materialsToDispose.push(bodyMat, coreMat);
 
@@ -1935,28 +1898,26 @@ function buildMegaminx(
   const tileGeos: THREE.BufferGeometry[] = [];
 
   for (const poly of regions) {
-    if (!isStickerless) {
-      const basePoly = insetPolygon(poly, 0.016);
-      const baseShape = createRoundedPolygonShape(basePoly, 0.036);
-      const bg = new THREE.ExtrudeGeometry(baseShape, {
-        depth: 0.055,
-        bevelEnabled: true,
-        bevelThickness: 0.028,
-        bevelSize: 0.018,
-        bevelSegments: 3,
-        curveSegments: 6,
-      });
-      geometriesToDispose.push(bg);
-      baseGeos.push(bg);
-    }
-
-    const tilePoly = insetPolygon(poly, isStickerless ? 0.022 : 0.048);
-    const tileShape = createRoundedPolygonShape(tilePoly, isStickerless ? 0.055 : 0.045);
-    const tg = new THREE.ExtrudeGeometry(tileShape, {
-      depth: isStickerless ? 0.075 : 0.022,
+    const basePoly = insetPolygon(poly, 0.016);
+    const baseShape = createRoundedPolygonShape(basePoly, 0.036);
+    const bg = new THREE.ExtrudeGeometry(baseShape, {
+      depth: 0.055,
       bevelEnabled: true,
-      bevelThickness: isStickerless ? 0.04 : 0.015,
-      bevelSize: isStickerless ? 0.024 : 0.012,
+      bevelThickness: 0.028,
+      bevelSize: 0.018,
+      bevelSegments: 3,
+      curveSegments: 6,
+    });
+    geometriesToDispose.push(bg);
+    baseGeos.push(bg);
+
+    const tilePoly = insetPolygon(poly, 0.048);
+    const tileShape = createRoundedPolygonShape(tilePoly, 0.045);
+    const tg = new THREE.ExtrudeGeometry(tileShape, {
+      depth: 0.008,
+      bevelEnabled: true,
+      bevelThickness: 0.004,
+      bevelSize: 0.006,
       bevelSegments: 4,
       curveSegments: 8,
     });
@@ -1987,27 +1948,25 @@ function buildMegaminx(
         .addScaledVector(right, c2.x)
         .addScaledVector(up, c2.y);
 
-      if (!isStickerless) {
-        const bMesh = new THREE.Mesh(baseGeos[i], bodyMat);
-        bMesh.position.copy(normal).multiplyScalar(inradius - 0.048);
-        bMesh.quaternion.copy(faceQuat);
-        bMesh.castShadow = true;
-        bMesh.receiveShadow = true;
-        group.add(bMesh);
-        movablePieces.push({
-          mesh: bMesh,
-          center: stickerCenter.clone(),
-          homePosition: bMesh.position.clone(),
-          homeQuaternion: bMesh.quaternion.clone(),
-        });
-      }
+      const bMesh = new THREE.Mesh(baseGeos[i], bodyMat);
+      bMesh.position.copy(normal).multiplyScalar(inradius - 0.048);
+      bMesh.quaternion.copy(faceQuat);
+      bMesh.castShadow = true;
+      bMesh.receiveShadow = true;
+      group.add(bMesh);
+      movablePieces.push({
+        mesh: bMesh,
+        center: stickerCenter.clone(),
+        homePosition: bMesh.position.clone(),
+        homeQuaternion: bMesh.quaternion.clone(),
+      });
 
       const st = stickers[stickerIdx] ?? { color: '#F8FAFC', opacity: 1 };
-      const mat = createStickerMaterial(st, bodyStyle);
+      const mat = createStickerMaterial(st);
       materialsToDispose.push(mat);
 
       const mesh = new THREE.Mesh(tileGeos[i], mat);
-      mesh.position.copy(normal).multiplyScalar(isStickerless ? inradius - 0.045 : inradius + 0.022);
+      mesh.position.copy(normal).multiplyScalar(inradius + 0.034);
       mesh.quaternion.copy(faceQuat);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -2040,7 +1999,6 @@ function buildMegaminx(
 
 export function buildPuzzleModel(
   puzzleType: PuzzleType,
-  bodyStyle: BodyStyle,
   stickers: StickerState[],
   fisherPoses?: FisherPiecePose[],
 ): BuiltPuzzle {
@@ -2057,38 +2015,37 @@ export function buildPuzzleModel(
 
   switch (puzzleType) {
     case '2x2':
-      built = buildCuboid(2, 2, 2, bodyStyle, stickers, geometriesToDispose, materialsToDispose);
+      built = buildCuboid(2, 2, 2, stickers, geometriesToDispose, materialsToDispose);
       break;
     case '3x3':
-      built = buildCuboid(3, 3, 3, bodyStyle, stickers, geometriesToDispose, materialsToDispose);
+      built = buildCuboid(3, 3, 3, stickers, geometriesToDispose, materialsToDispose);
       break;
     case '4x4':
-      built = buildCuboid(4, 4, 4, bodyStyle, stickers, geometriesToDispose, materialsToDispose);
+      built = buildCuboid(4, 4, 4, stickers, geometriesToDispose, materialsToDispose);
       break;
     case '5x5':
-      built = buildCuboid(5, 5, 5, bodyStyle, stickers, geometriesToDispose, materialsToDispose);
+      built = buildCuboid(5, 5, 5, stickers, geometriesToDispose, materialsToDispose);
       break;
     case '6x6':
-      built = buildCuboid(6, 6, 6, bodyStyle, stickers, geometriesToDispose, materialsToDispose);
+      built = buildCuboid(6, 6, 6, stickers, geometriesToDispose, materialsToDispose);
       break;
     case '7x7':
-      built = buildCuboid(7, 7, 7, bodyStyle, stickers, geometriesToDispose, materialsToDispose);
+      built = buildCuboid(7, 7, 7, stickers, geometriesToDispose, materialsToDispose);
       break;
     case '2x2x3':
-      built = buildCuboid(2, 3, 2, bodyStyle, stickers, geometriesToDispose, materialsToDispose);
+      built = buildCuboid(2, 3, 2, stickers, geometriesToDispose, materialsToDispose);
       break;
     case '3x3x2':
-      built = buildCuboid(3, 2, 3, bodyStyle, stickers, geometriesToDispose, materialsToDispose);
+      built = buildCuboid(3, 2, 3, stickers, geometriesToDispose, materialsToDispose);
       break;
     case 'arrow3x3':
-      built = buildCuboid(3, 3, 3, bodyStyle, stickers, geometriesToDispose, materialsToDispose, true);
+      built = buildCuboid(3, 3, 3, stickers, geometriesToDispose, materialsToDispose, true);
       break;
     case 'skewb':
-      built = buildSkewb(bodyStyle, stickers, geometriesToDispose, materialsToDispose);
+      built = buildSkewb(stickers, geometriesToDispose, materialsToDispose);
       break;
     case 'fisher':
       built = buildFisherCube(
-        bodyStyle,
         stickers,
         geometriesToDispose,
         materialsToDispose,
@@ -2096,19 +2053,19 @@ export function buildPuzzleModel(
       );
       break;
     case 'ivy':
-      built = buildIvyCube(bodyStyle, stickers, geometriesToDispose, materialsToDispose);
+      built = buildIvyCube(stickers, geometriesToDispose, materialsToDispose);
       break;
     case 'pyraminx':
-      built = buildPyraminx(bodyStyle, stickers, geometriesToDispose, materialsToDispose);
+      built = buildPyraminx(stickers, geometriesToDispose, materialsToDispose);
       break;
     case 'fto':
-      built = buildFTO(bodyStyle, stickers, geometriesToDispose, materialsToDispose);
+      built = buildFTO(stickers, geometriesToDispose, materialsToDispose);
       break;
     case 'dino':
-      built = buildDinoCube(bodyStyle, stickers, geometriesToDispose, materialsToDispose);
+      built = buildDinoCube(stickers, geometriesToDispose, materialsToDispose);
       break;
     case 'megaminx':
-      built = buildMegaminx(bodyStyle, stickers, geometriesToDispose, materialsToDispose);
+      built = buildMegaminx(stickers, geometriesToDispose, materialsToDispose);
       break;
   }
 
@@ -2139,7 +2096,7 @@ const stickerMetaCache = new Map<PuzzleType, StickerGeoMeta[]>();
 export function getPuzzleStickerMeta(puzzleType: PuzzleType): StickerGeoMeta[] {
   const cached = stickerMetaCache.get(puzzleType);
   if (cached) return cached;
-  const built = buildPuzzleModel(puzzleType, 'black', []);
+  const built = buildPuzzleModel(puzzleType, []);
   const cloned = built.stickerMeta.map((m) => ({
     index: m.index,
     faceId: m.faceId,
