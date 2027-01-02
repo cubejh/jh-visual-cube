@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   Crosshair,
+  Film,
   FlipHorizontal2,
   FlipVertical2,
   LogOut,
@@ -40,6 +41,7 @@ interface WorkshopPanelProps {
   onReset: () => void;
   onUndo: () => void;
   canUndo: boolean;
+  onExportGif: () => void;
   onExit: () => void;
 }
 
@@ -62,6 +64,7 @@ export const WorkshopPanel: React.FC<WorkshopPanelProps> = ({
   onReset,
   onUndo,
   canUndo,
+  onExportGif,
   onExit,
 }) => {
   const isZh = lang === 'zh';
@@ -437,6 +440,20 @@ export const WorkshopPanel: React.FC<WorkshopPanelProps> = ({
               {isZh ? '逆向轉動' : 'Reverse Run'}
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={onExportGif}
+            title={
+              isZh
+                ? '依目前視角與配色將公式匯出為 GIF / MP4 動畫'
+                : 'Export this formula as animated GIF or MP4'
+            }
+            className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-md bg-[#111317] hover:bg-white/10 border border-white/15 text-neutral-200 hover:text-white text-xs font-medium transition-colors cursor-pointer"
+          >
+            <Film className="w-3.5 h-3.5" />
+            {isZh ? '匯出 GIF / 動畫' : 'Export GIF / Video'}
+          </button>
         </div>
 
         {/* Formula Text Transforms */}

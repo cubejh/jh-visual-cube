@@ -2162,6 +2162,7 @@ export default function App() {
             onReset={() => handleSelectPreset('solved')}
             onUndo={handleUndo}
             canUndo={canUndo}
+            onExportGif={handleOpenGifModal}
             onExit={handleExitWorkshop}
           />
         )}
