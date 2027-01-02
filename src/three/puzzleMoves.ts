@@ -1304,7 +1304,7 @@ function buildFTOMoves(ftoMode: FtoOrientationMode = 'corner'): TurnMoveSpec[] {
 
   // Middle slice M (available only in face-front mode):
   // With front face F as an inverted triangle (▽), M turns the middle layer parallel to R/BL
-  // from bottom-left to top-right (same axis & sign as R, 120° 3-cycle, 18 stickers).
+  // from top-right to bottom-left (same axis as R, opposite sign; 120° 3-cycle, 18 stickers).
   if (ftoMode === 'face') {
     const rNormal = normals.get('R')!;
     moves.push({
@@ -1312,7 +1312,7 @@ function buildFTOMoves(ftoMode: FtoOrientationMode = 'corner'): TurnMoveSpec[] {
       label: 'M',
       axis: rNormal.clone(),
       pivot: ORIGIN,
-      angle: -angle120,
+      angle: angle120,
       minDot: -0.34,
       maxDot: 0.34,
       quickButton: true,
@@ -1323,7 +1323,7 @@ function buildFTOMoves(ftoMode: FtoOrientationMode = 'corner'): TurnMoveSpec[] {
       label: "M'",
       axis: rNormal.clone(),
       pivot: ORIGIN,
-      angle: angle120,
+      angle: -angle120,
       minDot: -0.34,
       maxDot: 0.34,
       quickButton: true,
