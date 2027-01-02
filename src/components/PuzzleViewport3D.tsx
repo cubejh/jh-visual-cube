@@ -90,6 +90,7 @@ interface PuzzleViewport3DProps {
   onSq1StateChange?: (nextState: Sq1State) => void;
   onSq1SliceBlocked?: () => void;
   onIvyParityChange?: (nextParity: IvyParity) => void;
+  onFtoModeChange?: (nextMode: FtoOrientationMode) => void;
   onHoverSticker?: (info: { index: number; faceId: string } | null) => void;
   onCameraAnglesChange?: (angles: CameraAngles) => void;
 }
@@ -190,6 +191,7 @@ export const PuzzleViewport3D = forwardRef<
     onSq1StateChange,
     onSq1SliceBlocked,
     onIvyParityChange,
+    onFtoModeChange,
     onHoverSticker,
     onCameraAnglesChange,
   },
@@ -204,6 +206,7 @@ export const PuzzleViewport3D = forwardRef<
   const onSq1StateChangeRef = useRef(onSq1StateChange);
   const onSq1SliceBlockedRef = useRef(onSq1SliceBlocked);
   const onIvyParityChangeRef = useRef(onIvyParityChange);
+  const onFtoModeChangeRef = useRef(onFtoModeChange);
   const onHoverStickerRef = useRef(onHoverSticker);
   const lightIntensityRef = useRef(lightIntensity);
   lightIntensityRef.current = lightIntensity;
@@ -229,6 +232,7 @@ export const PuzzleViewport3D = forwardRef<
   onSq1StateChangeRef.current = onSq1StateChange;
   onSq1SliceBlockedRef.current = onSq1SliceBlocked;
   onIvyParityChangeRef.current = onIvyParityChange;
+  onFtoModeChangeRef.current = onFtoModeChange;
   onHoverStickerRef.current = onHoverSticker;
   onCameraAnglesChangeRef.current = onCameraAnglesChange;
   dragPaintModeRef.current = dragPaintMode;
@@ -357,6 +361,10 @@ export const PuzzleViewport3D = forwardRef<
         eqFlipped: sq1StateRef.current.eqFlipped,
       };
       const savedIvyParity: IvyParity = ivyParityRef.current;
+      const savedCamQuat = camera.quaternion.clone();
+      const savedCamPos = camera.position.clone();
+      const savedCamUp = camera.up.clone();
+      const exportCamDist = savedCamPos.length() || 7.2;
 
       let prevEmissiveHex: number | null = null;
       if (hoveredMesh) {
@@ -583,6 +591,40 @@ export const PuzzleViewport3D = forwardRef<
             continue;
           }
 
+          // FTO `/` toggles smoothly between corner-front and face-front canonical views
+          if (pType === 'fto' && rawMove.targetFtoMode) {
+            const startQ = camera.quaternion.clone();
+            const targetCoords =
+              rawMove.targetFtoMode === 'face'
+                ? FTO_FACE_CAMERA_PRESET_POSITIONS.front.pos
+                : FTO_CAMERA_PRESET_POSITIONS.front.pos;
+            _targetPos
+              .set(targetCoords[0], targetCoords[1], targetCoords[2])
+              .normalize()
+              .multiplyScalar(exportCamDist);
+            _lookUp.set(0, 1, 0);
+            _lookMat.lookAt(_targetPos, _zeroVec, _lookUp);
+            const targetQ = new THREE.Quaternion().setFromRotationMatrix(_lookMat).normalize();
+            const transSteps = Math.max(stepsPerMove, Math.round(0.45 * fps));
+            const transStepDelay = Math.max(20, Math.round(450 / transSteps));
+            for (let s = 1; s <= transSteps; s++) {
+              const rawT = s / transSteps;
+              const eased = 1 - Math.pow(1 - rawT, 3);
+              camera.quaternion.slerpQuaternions(startQ, targetQ, eased);
+              camera.position.set(0, 0, exportCamDist).applyQuaternion(camera.quaternion);
+              camera.up.set(0, 1, 0).applyQuaternion(camera.quaternion);
+              camera.updateMatrixWorld();
+              const isLastStep = s === transSteps;
+              const isLastMove = mIdx === moves.length - 1;
+              const extraDelay =
+                isLastStep && !isLastMove ? Math.max(0, options.betweenMoveMs) : 0;
+              await captureFrame(transStepDelay, extraDelay);
+            }
+            options.onProgress?.(0.05 + 0.9 * ((mIdx + 1) / moves.length));
+            await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+            continue;
+          }
+
           const effMove =
             pType === 'ivy'
               ? resolveIvyMoveForParity(rawMove, tempIvyParity)
@@ -757,9 +799,13 @@ export const PuzzleViewport3D = forwardRef<
         renderer.setClearColor(0x000000, 0);
         renderer.setPixelRatio(prevPr);
         renderer.setSize(prevW, prevH, false);
+        camera.quaternion.copy(savedCamQuat);
+        camera.position.copy(savedCamPos);
+        camera.up.copy(savedCamUp);
         camera.aspect = restoredAspect;
         camera.fov = computeCameraFov(restoredAspect);
         camera.updateProjectionMatrix();
+        camera.updateMatrixWorld();
 
         if (hoveredMesh && prevEmissiveHex !== null) {
           const mat = hoveredMesh.material as THREE.MeshPhysicalMaterial;
@@ -1034,6 +1080,8 @@ export const PuzzleViewport3D = forwardRef<
       ivyParityAtStart: IvyParity;
       startTime: number;
       duration: number;
+      camStartQuat?: THREE.Quaternion;
+      camTargetQuat?: THREE.Quaternion;
     }
     const turnQueue: { move: TurnMoveSpec; duration: number }[] = [];
     let activeTurn: ActiveTurnState | null = null;
@@ -1053,6 +1101,16 @@ export const PuzzleViewport3D = forwardRef<
 
     const finalizeActiveTurn = () => {
       if (!activeTurn) return;
+      if (activeTurn.camTargetQuat && activeTurn.move.targetFtoMode) {
+        camQuat.copy(activeTurn.camTargetQuat).normalize();
+        applyCameraTransform();
+        emitCameraAnglesIfChanged();
+        const nextMode = activeTurn.move.targetFtoMode;
+        ftoModeRef.current = nextMode;
+        onFtoModeChangeRef.current?.(nextMode);
+        activeTurn = null;
+        return;
+      }
       const built = engineRef.current?.builtPuzzle;
       if (built) {
         if (puzzleTypeRef.current === 'sq1' && built.sq1PieceGroups) {
@@ -1172,6 +1230,30 @@ export const PuzzleViewport3D = forwardRef<
             onSq1SliceBlockedRef.current?.();
             continue;
           }
+        }
+
+        // Handle FTO `/` mode-switch camera transition smoothly in both directions
+        if (puzzleTypeRef.current === 'fto' && move.targetFtoMode) {
+          const camStartQuat = camQuat.clone();
+          const targetCoords =
+            move.targetFtoMode === 'face'
+              ? FTO_FACE_CAMERA_PRESET_POSITIONS.front.pos
+              : FTO_CAMERA_PRESET_POSITIONS.front.pos;
+          _targetPos.set(targetCoords[0], targetCoords[1], targetCoords[2]);
+          const camTargetQuat = new THREE.Quaternion();
+          quatFromPosition(_targetPos, camTargetQuat);
+          activeTurn = {
+            move,
+            pieces: [],
+            fisherPieces: [],
+            sq1Groups: [],
+            ivyParityAtStart: ivyParityRef.current,
+            startTime: now,
+            duration: Math.max(380, duration),
+            camStartQuat,
+            camTargetQuat,
+          };
+          return;
         }
 
         turnPivot.position.copy(move.pivot);
@@ -1403,10 +1485,19 @@ export const PuzzleViewport3D = forwardRef<
         if (activeTurn) {
           const rawT = Math.min(1, (now - activeTurn.startTime) / activeTurn.duration);
           const eased = 1 - Math.pow(1 - rawT, 3);
-          turnPivot.quaternion.setFromAxisAngle(
-            activeTurn.move.axis,
-            activeTurn.move.angle * eased,
-          );
+          if (activeTurn.camStartQuat && activeTurn.camTargetQuat) {
+            camQuat.slerpQuaternions(
+              activeTurn.camStartQuat,
+              activeTurn.camTargetQuat,
+              eased,
+            );
+            applyCameraTransform();
+          } else {
+            turnPivot.quaternion.setFromAxisAngle(
+              activeTurn.move.axis,
+              activeTurn.move.angle * eased,
+            );
+          }
           if (rawT >= 1) {
             finalizeActiveTurn();
             if (turnQueue.length > 0) {

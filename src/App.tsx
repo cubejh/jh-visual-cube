@@ -12,6 +12,7 @@ import {
   LayoutGrid,
   Lightbulb,
   LightbulbOff,
+  LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   Pipette,
@@ -19,8 +20,10 @@ import {
   RotateCcw,
   Shuffle,
   Undo2,
+  Wrench,
 } from 'lucide-react';
 import { GifExportModal } from './components/GifExportModal';
+import { WorkshopPanel } from './components/WorkshopPanel';
 import {
   PuzzleNet2D,
   PuzzleNet2DHandle,
@@ -226,6 +229,9 @@ export default function App() {
   const [textModalOpen, setTextModalOpen] = useState<boolean>(false);
   const [gifModalOpen, setGifModalOpen] = useState<boolean>(false);
   const [presetMenuOpen, setPresetMenuOpen] = useState<boolean>(false);
+  const [turnButtonsExpanded, setTurnButtonsExpanded] = useState<boolean>(false);
+  const [workshopMode, setWorkshopMode] = useState<boolean>(false);
+  const sidebarBeforeWorkshopRef = useRef<boolean>(false);
   const [algInput, setAlgInput] = useState<string>('');
   const [exportRes, setExportRes] = useState<number>(2048);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
@@ -462,6 +468,7 @@ export default function App() {
 
   const handleTurnCommit = useCallback(
     (move: TurnMoveSpec) => {
+      if (move.targetFtoMode) return;
       const isUndoTurn =
         pendingUndoTurnsRef.current > 0 &&
         pendingUndoPuzzleRef.current === puzzleType;
@@ -599,10 +606,18 @@ export default function App() {
           return;
         }
         let next = puzzleStickers[puzzleType];
+        let hasTurn = false;
         for (const m of moves) {
+          if (m.targetFtoMode) {
+            setFtoMode(m.targetFtoMode);
+            continue;
+          }
           next = applyTurnMoveToStickers(puzzleType, next, m);
+          hasTurn = true;
         }
-        commitStickers(puzzleType, next);
+        if (hasTurn) {
+          commitStickers(puzzleType, next);
+        }
         return;
       }
       for (const m of moves) {
@@ -624,6 +639,41 @@ export default function App() {
     const speed = parsed.moves.length > 5 ? 110 : 160;
     handleRunMoves(parsed.moves, speed);
   }, [puzzleType, algInput, ftoMode, handleRunMoves]);
+
+  const handleReverseAlgorithm = useCallback(() => {
+    const parsed = parseAlgorithm(puzzleType, algInput, ftoMode);
+    if (parsed.moves.length === 0) return;
+    const inverseMoves: TurnMoveSpec[] = parsed.moves
+      .slice()
+      .reverse()
+      .filter((m) => !m.targetFtoMode)
+      .map((m) => ({
+        ...m,
+        id: puzzleType === 'sq1' ? invertSq1MoveId(m.id) : m.id,
+        axis: m.axis.clone(),
+        pivot: m.pivot.clone(),
+        angle: -m.angle,
+      }));
+    if (inverseMoves.length === 0) return;
+    const speed = inverseMoves.length > 5 ? 110 : 160;
+    handleRunMoves(inverseMoves, speed);
+  }, [puzzleType, algInput, ftoMode, handleRunMoves]);
+
+  const handleEnterWorkshop = useCallback(() => {
+    if (workshopMode) return;
+    sidebarBeforeWorkshopRef.current = sidebarCollapsed;
+    setWorkshopMode(true);
+    setSidebarCollapsed(true);
+    setPresetMenuOpen(false);
+    setToolMode('view');
+    setDragPaintMode(false);
+  }, [workshopMode, sidebarCollapsed]);
+
+  const handleExitWorkshop = useCallback(() => {
+    if (!workshopMode) return;
+    setWorkshopMode(false);
+    setSidebarCollapsed(sidebarBeforeWorkshopRef.current);
+  }, [workshopMode]);
 
   const handleScramble = useCallback(() => {
     viewport3DRef.current?.clearTurnQueue();
@@ -1218,6 +1268,59 @@ export default function App() {
               {isZh ? '匯出動畫' : 'Export Video'}
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={workshopMode ? handleExitWorkshop : handleEnterWorkshop}
+            aria-pressed={workshopMode}
+            aria-label={
+              workshopMode
+                ? isZh
+                  ? '離開工作坊'
+                  : 'Exit Workshop'
+                : isZh
+                  ? '進入工作坊'
+                  : 'Enter Workshop'
+            }
+            title={
+              workshopMode
+                ? isZh
+                  ? '返回原本版面'
+                  : 'Return to standard layout'
+                : isZh
+                  ? '開啟公式工作坊（收合左欄、右側操作公式）'
+                  : 'Open formula workshop'
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md border text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              workshopMode
+                ? 'bg-neutral-100 hover:bg-white border-neutral-100 text-neutral-950 font-semibold'
+                : 'bg-[#111317] hover:bg-white/10 border-white/15 text-neutral-200'
+            }`}
+          >
+            {workshopMode ? (
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <Wrench className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="sm:hidden">
+              {workshopMode
+                ? isZh
+                  ? '離開'
+                  : 'Exit'
+                : isZh
+                  ? '工作坊'
+                  : 'Lab'}
+            </span>
+            <span className="hidden sm:inline">
+              {workshopMode
+                ? isZh
+                  ? '離開工作坊'
+                  : 'Exit Workshop'
+                : isZh
+                  ? '進入工作坊'
+                  : 'Workshop'}
+            </span>
+          </button>
         </div>
       </header>
 
@@ -1391,9 +1494,32 @@ export default function App() {
               {toolMode === 'turn' && (
                 <div className="space-y-3 pt-2 border-t border-white/10">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs text-neutral-400">
-                      {isZh ? '轉動' : 'Moves'}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setTurnButtonsExpanded((v) => !v)}
+                      aria-expanded={turnButtonsExpanded}
+                      title={
+                        turnButtonsExpanded
+                          ? isZh
+                            ? '收合轉動按鈕'
+                            : 'Collapse turn buttons'
+                          : isZh
+                            ? '展開轉動按鈕'
+                            : 'Expand turn buttons'
+                      }
+                      className="inline-flex items-center gap-1.5 py-0.5 pr-1 text-xs font-medium text-neutral-300 hover:text-white transition-colors cursor-pointer"
+                    >
+                      <svg
+                        viewBox="0 0 10 10"
+                        aria-hidden="true"
+                        className={`w-2.5 h-2.5 shrink-0 text-neutral-400 transition-transform duration-150 ${
+                          turnButtonsExpanded ? 'rotate-90 text-neutral-200' : ''
+                        }`}
+                      >
+                        <path d="M2 1.2 L8.8 5 L2 8.8 Z" fill="currentColor" />
+                      </svg>
+                      <span>{isZh ? '轉動' : 'Moves'}</span>
+                    </button>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
@@ -1460,54 +1586,58 @@ export default function App() {
                     </div>
                   )}
 
-                  <div
-                    className={`grid gap-1.5 ${
-                      puzzleType === 'sq1' ? 'grid-cols-1' : 'grid-cols-2'
-                    }`}
-                  >
-                    {turnGroups.primaryGroups.map((grp) =>
-                      renderTurnGroupCard(grp, false),
-                    )}
-                  </div>
-
-                  {turnGroups.extraGroups.length > 0 && (
-                    <div
-                      className={`grid gap-1.5 ${
-                        turnGroups.extraGroups.length >= 4
-                          ? 'grid-cols-2'
-                          : turnGroups.extraGroups.length === 1
-                            ? 'grid-cols-1'
-                            : 'grid-cols-3'
-                      }`}
-                    >
-                      {turnGroups.extraGroups.map((grp) =>
-                        renderTurnGroupCard(grp, false),
-                      )}
-                    </div>
-                  )}
-
-                  {turnGroups.rotGroups.length > 0 && (
-                    <div className="space-y-1.5">
-                      <span className="text-xs text-neutral-400 block">
-                        {isZh ? '整體旋轉' : 'Rotations'}
-                      </span>
+                  {turnButtonsExpanded && (
+                    <>
                       <div
                         className={`grid gap-1.5 ${
-                          turnGroups.rotGroups.length === 1
-                            ? 'grid-cols-1'
-                            : turnGroups.rotGroups.length === 2
-                              ? 'grid-cols-2'
-                              : 'grid-cols-3'
+                          puzzleType === 'sq1' ? 'grid-cols-1' : 'grid-cols-2'
                         }`}
                       >
-                        {turnGroups.rotGroups.map((grp) =>
-                          renderTurnGroupCard(grp, true),
+                        {turnGroups.primaryGroups.map((grp) =>
+                          renderTurnGroupCard(grp, false),
                         )}
                       </div>
-                    </div>
+
+                      {turnGroups.extraGroups.length > 0 && (
+                        <div
+                          className={`grid gap-1.5 ${
+                            turnGroups.extraGroups.length >= 4
+                              ? 'grid-cols-2'
+                              : turnGroups.extraGroups.length === 1
+                                ? 'grid-cols-1'
+                                : 'grid-cols-3'
+                          }`}
+                        >
+                          {turnGroups.extraGroups.map((grp) =>
+                            renderTurnGroupCard(grp, false),
+                          )}
+                        </div>
+                      )}
+
+                      {turnGroups.rotGroups.length > 0 && (
+                        <div className="space-y-1.5">
+                          <span className="text-xs text-neutral-400 block">
+                            {isZh ? '整體旋轉' : 'Rotations'}
+                          </span>
+                          <div
+                            className={`grid gap-1.5 ${
+                              turnGroups.rotGroups.length === 1
+                                ? 'grid-cols-1'
+                                : turnGroups.rotGroups.length === 2
+                                  ? 'grid-cols-2'
+                                  : 'grid-cols-3'
+                            }`}
+                          >
+                            {turnGroups.rotGroups.map((grp) =>
+                              renderTurnGroupCard(grp, true),
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </>
                   )}
 
-                  <div className="flex items-center gap-1.5 pt-1">
+                  <div className="flex items-center gap-1.5 pt-3 border-t border-white/10">
                     <input
                       type="text"
                       value={algInput}
@@ -1937,6 +2067,7 @@ export default function App() {
               onSq1StateChange={handleSq1StateChange}
               onIvyParityChange={handleIvyParityChange}
               onCameraAnglesChange={setCameraAngles}
+              onFtoModeChange={setFtoMode}
             />
           )}
 
@@ -2012,6 +2143,28 @@ export default function App() {
           )}
 
         </main>
+
+        {workshopMode && (
+          <WorkshopPanel
+            lang={lang}
+            puzzleType={puzzleType}
+            puzzleLabel={isZh ? definition.shortName : definition.englishName}
+            viewMode={viewMode}
+            ftoMode={ftoMode}
+            onFtoModeChange={setFtoMode}
+            algInput={algInput}
+            onAlgInputChange={setAlgInput}
+            onRunForward={handleExecuteAlgorithm}
+            onRunReverse={handleReverseAlgorithm}
+            onScramble={handleScramble}
+            onOrient={handleOrientToCamera}
+            orientedFeedback={orientedFeedback}
+            onReset={() => handleSelectPreset('solved')}
+            onUndo={handleUndo}
+            canUndo={canUndo}
+            onExit={handleExitWorkshop}
+          />
+        )}
       </div>
 
       <TextNotationModal

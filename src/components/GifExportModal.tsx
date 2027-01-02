@@ -377,13 +377,42 @@ export function GifExportModal({
             />
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
               <span className="text-neutral-400">
-                {parsed.moves.length > 0
-                  ? isZh
-                    ? `已解析 ${parsed.moves.length} 步轉動`
-                    : `Parsed ${parsed.moves.length} ${parsed.moves.length === 1 ? 'move' : 'moves'}`
-                  : isZh
-                    ? '請輸入轉動代號（例如 ' + sampleAlg + '）'
-                    : 'Enter move notation (e.g. ' + sampleAlg + ')'}
+                {(() => {
+                  const ftoSwitches =
+                    puzzleType === 'fto'
+                      ? parsed.moves
+                          .map((m) => m.targetFtoMode)
+                          .filter((m): m is 'corner' | 'face' => Boolean(m))
+                      : [];
+                  const hasFtoSwitch = ftoSwitches.length > 0;
+                  const switchLabel =
+                    ftoSwitches.length > 1
+                      ? isZh
+                        ? '含 / 切換面向角↔面向面'
+                        : '/ toggles Corner↔Face'
+                      : ftoSwitches[0] === 'corner'
+                        ? isZh
+                          ? '含 / 切換為面向角'
+                          : '/ switches to Corner mode'
+                        : isZh
+                          ? '含 / 切換為面向面'
+                          : '/ switches to Face mode';
+                  const realMoveCount = parsed.moves.filter(
+                    (m) => !m.targetFtoMode,
+                  ).length;
+                  if (parsed.moves.length === 0) {
+                    return isZh
+                      ? '請輸入轉動代號（例如 ' + sampleAlg + '）'
+                      : 'Enter move notation (e.g. ' + sampleAlg + ')';
+                  }
+                  if (realMoveCount === 0 && hasFtoSwitch) {
+                    return switchLabel;
+                  }
+                  const base = isZh
+                    ? `已解析 ${realMoveCount} 步轉動`
+                    : `Parsed ${realMoveCount} ${realMoveCount === 1 ? 'move' : 'moves'}`;
+                  return hasFtoSwitch ? `${base} · ${switchLabel}` : base;
+                })()}
               </span>
               {parsed.invalidTokens.length > 0 && (
                 <span className="text-amber-400 font-mono truncate max-w-full">

@@ -31,6 +31,29 @@ export interface TurnMoveSpec {
   isRotation?: boolean;
   /** Used to avoid redundant consecutive moves on the same axis group */
   axisKey?: string;
+  /** Optional FTO mode transition marker (`/` switches corner-front notation to face-front) */
+  targetFtoMode?: FtoOrientationMode;
+}
+
+export function createFtoModeSwitchMove(
+  targetMode: FtoOrientationMode,
+): TurnMoveSpec {
+  return {
+    id: '/',
+    label: '/',
+    axis: AXIS_X.clone(),
+    pivot: ORIGIN,
+    angle: 0,
+    minDot: 100,
+    maxDot: -100,
+    quickButton: false,
+    axisKey: targetMode === 'face' ? 'FTO-MODE-FACE' : 'FTO-MODE-CORNER',
+    targetFtoMode: targetMode,
+  };
+}
+
+export function createFtoFaceSwitchMove(): TurnMoveSpec {
+  return createFtoModeSwitchMove('face');
 }
 
 const ORIGIN = new THREE.Vector3(0, 0, 0);
@@ -1279,6 +1302,35 @@ function buildFTOMoves(ftoMode: FtoOrientationMode = 'corner'): TurnMoveSpec[] {
     });
   }
 
+  // Middle slice M (available only in face-front mode):
+  // With front face F as an inverted triangle (▽), M turns the middle layer parallel to R/BL
+  // from bottom-left to top-right (same axis & sign as R, 120° 3-cycle, 18 stickers).
+  if (ftoMode === 'face') {
+    const rNormal = normals.get('R')!;
+    moves.push({
+      id: 'M',
+      label: 'M',
+      axis: rNormal.clone(),
+      pivot: ORIGIN,
+      angle: -angle120,
+      minDot: -0.34,
+      maxDot: 0.34,
+      quickButton: true,
+      axisKey: 'M',
+    });
+    moves.push({
+      id: "M'",
+      label: "M'",
+      axis: rNormal.clone(),
+      pivot: ORIGIN,
+      angle: angle120,
+      minDot: -0.34,
+      maxDot: 0.34,
+      quickButton: true,
+      axisKey: 'M',
+    });
+  }
+
   // Whole-puzzle rotations preserve the octahedron's fixed face/vertex frame so XYZ never switches modes:
   // - corner mode: x (120° around R), y (120° around U), z (90° around front vertex +Z)
   // - face mode:   x (120° around R), y (120° around U), z (120° around front face F)
@@ -1931,6 +1983,10 @@ export function getQuickTurnGroups(
         ]);
         if (g) primaryGroups.push(g);
       }
+      if (ftoMode === 'face') {
+        const mGroup = makeGroup('M', 2, [{ id: 'M' }, { id: "M'" }]);
+        if (mGroup) extraGroups.push(mGroup);
+      }
       rotGroups = compact([
         makeGroup('x', 3, [{ id: 'x' }, { id: "x'" }, { id: 'x2' }]),
         makeGroup('y', 3, [{ id: 'y' }, { id: "y'" }, { id: 'y2' }]),
@@ -2168,7 +2224,7 @@ export function applyTurnMoveToStickers(
   ivyParity: IvyParity = 0,
 ): StickerState[] {
   // Shapeshifting piece-tracked puzzles store physical piece transforms directly
-  if (puzzleType === 'fisher' || puzzleType === 'sq1') {
+  if (puzzleType === 'fisher' || puzzleType === 'sq1' || move.targetFtoMode) {
     return stickers;
   }
 
@@ -2390,14 +2446,19 @@ export function parseAlgorithm(
     return { moves: result, invalidTokens };
   }
 
-  const byExact = new Map<string, TurnMoveSpec>();
-  const byLower = new Map<string, TurnMoveSpec>();
-  for (const m of allMoves) {
-    byExact.set(m.id, m);
-    if (!byLower.has(m.id.toLowerCase())) {
-      byLower.set(m.id.toLowerCase(), m);
+  let byExact = new Map<string, TurnMoveSpec>();
+  let byLower = new Map<string, TurnMoveSpec>();
+  const rebuildLookups = (movesList: TurnMoveSpec[]) => {
+    byExact = new Map<string, TurnMoveSpec>();
+    byLower = new Map<string, TurnMoveSpec>();
+    for (const m of movesList) {
+      byExact.set(m.id, m);
+      if (!byLower.has(m.id.toLowerCase())) {
+        byLower.set(m.id.toLowerCase(), m);
+      }
     }
-  }
+  };
+  rebuildLookups(allMoves);
 
   const lookupMove = (token: string): TurnMoveSpec | undefined =>
     byExact.get(token) ?? byLower.get(token.toLowerCase());
@@ -2422,8 +2483,13 @@ export function parseAlgorithm(
     return null;
   };
 
-  // Tokenize grouping delimiters separately so `(R U R' U')` and `(R U R' U')3` never fail lookup
-  const tokenRegex = /[()[\]{}]|[^\s,()[\]{}]+/g;
+  // Tokenize grouping delimiters separately so `(R U R' U')` and `(R U R' U')3` never fail lookup.
+  // For FTO, also isolate `/` so it toggles notation between corner-front and face-front modes.
+  let activeFtoMode: FtoOrientationMode = ftoMode;
+  const tokenRegex =
+    puzzleType === 'fto'
+      ? /\/|[()[\]{}]|[^\s,()[\]{}/]+/g
+      : /[()[\]{}]|[^\s,()[\]{}]+/g;
   const frames: TurnMoveSpec[][] = [[]];
   const invalidTokens: string[] = [];
   const MAX_GROUP_REPEAT = 20;
@@ -2431,6 +2497,12 @@ export function parseAlgorithm(
   let match: RegExpExecArray | null;
   while ((match = tokenRegex.exec(normalized)) !== null) {
     const raw = match[0];
+    if (puzzleType === 'fto' && raw === '/') {
+      activeFtoMode = activeFtoMode === 'corner' ? 'face' : 'corner';
+      rebuildLookups(getPuzzleMoves('fto', activeFtoMode));
+      frames[frames.length - 1].push(createFtoModeSwitchMove(activeFtoMode));
+      continue;
+    }
     if (raw === '(' || raw === '[' || raw === '{') {
       frames.push([]);
       continue;
@@ -2439,7 +2511,7 @@ export function parseAlgorithm(
       // Optional attached repeat count after closing delimiter, e.g. `(R U R' U')3` or `(R U)*2`
       let repeat = 1;
       const tail = normalized.slice(tokenRegex.lastIndex);
-      const repMatch = tail.match(/^(?:[×*]?(\d+))(?=[\s,()[\]{}]|$)/);
+      const repMatch = tail.match(/^(?:[×*]?(\d+))(?=[\s,()[\]{}/]|$)/);
       if (repMatch) {
         const parsedRep = parseInt(repMatch[1], 10);
         if (parsedRep >= 1) {
@@ -2491,7 +2563,7 @@ export function generateScrambleMoves(
       return Boolean(m.quickButton) && !['u', 'r', 'l', 'b'].some((t) => m.id.startsWith(t));
     }
     if (puzzleType === 'megaminx' || puzzleType === 'fto') {
-      return !m.id.includes('w');
+      return !m.id.includes('w') && !m.id.startsWith('M');
     }
     if (puzzleType === '3x3' || puzzleType === 'arrow3x3' || puzzleType === 'fisher') {
       return /^[URFDLB]'?$/.test(m.id);
