@@ -8,6 +8,14 @@ import React, {
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GIFEncoder, applyPalette, quantize } from 'gifenc';
+import {
+  BufferTarget,
+  CanvasSource,
+  Mp4OutputFormat,
+  Output,
+  QUALITY_HIGH,
+  canEncodeVideo,
+} from 'mediabunny';
 import { PUZZLE_DEFINITIONS } from '../data/puzzleDefinitions';
 import {
   applyIvyParityToBuilt,
@@ -38,6 +46,7 @@ import {
   SQ1_EQ_RIGHT_INDEX,
 } from '../three/sq1Model';
 import {
+  AnimationExportFormat,
   CameraAngles,
   CameraPreset,
   FisherPiecePose,
@@ -71,6 +80,7 @@ interface PuzzleViewport3DProps {
   dragPaintMode: boolean;
   lightIntensity?: number;
   puzzleOpacity?: number;
+  initialCameraAngles?: CameraAngles;
   onStickerClick: (stickerIndex: number, isSecondaryAction?: boolean) => void;
   onTurnCommit: (move: TurnMoveSpec) => void;
   onSq1StateChange?: (nextState: Sq1State) => void;
@@ -150,6 +160,7 @@ export const PuzzleViewport3D = forwardRef<
     dragPaintMode,
     lightIntensity = 0,
     puzzleOpacity = 1,
+    initialCameraAngles,
     onStickerClick,
     onTurnCommit,
     onSq1StateChange,
@@ -174,6 +185,7 @@ export const PuzzleViewport3D = forwardRef<
   lightIntensityRef.current = lightIntensity;
   const puzzleOpacityRef = useRef(puzzleOpacity);
   puzzleOpacityRef.current = puzzleOpacity;
+  const initialCameraAnglesRef = useRef(initialCameraAngles);
   const onCameraAnglesChangeRef = useRef(onCameraAnglesChange);
   const dragPaintModeRef = useRef(dragPaintMode);
   const stickersRef = useRef(stickers);
@@ -283,13 +295,31 @@ export const PuzzleViewport3D = forwardRef<
 
       const { renderer, scene, camera, turnPivot, builtPuzzle: built, hoveredMesh } = eng;
       const pType = puzzleTypeRef.current;
-      const res = Math.max(160, Math.min(800, Math.round(options.resolution)));
+      const format: AnimationExportFormat = options.format ?? 'gif';
+      const isMp4 = format === 'mp4';
+      const rawRes = Math.round(options.resolution);
+      const maxRes = isMp4 ? 1080 : 800;
+      const clampedRes = Math.max(160, Math.min(maxRes, rawRes));
+      const res = isMp4 ? clampedRes - (clampedRes % 2) : clampedRes;
       const fps = Math.max(8, Math.min(30, Math.round(options.fps)));
+
+      if (isMp4) {
+        let supported = false;
+        try {
+          supported = await canEncodeVideo('avc', { width: res, height: res });
+        } catch {
+          supported = false;
+        }
+        if (!supported) {
+          throw new Error('MP4_UNSUPPORTED');
+        }
+      }
 
       eng.clearTurnQueue();
 
-      // Snapshot live puzzle state so export never alters the user's workspace
-      const savedStickers = stickersRef.current.map((s) => ({ ...s }));
+      // Snapshot live puzzle state (prefer explicitly passed stickers so colors are always exact)
+      const liveStickers = options.stickers ?? stickersRef.current;
+      const savedStickers = liveStickers.map((s) => ({ ...s }));
       const savedFisher = fisherPosesRef.current.map((p) => ({
         ...p,
         quat: [...p.quat] as [number, number, number, number],
@@ -317,7 +347,7 @@ export const PuzzleViewport3D = forwardRef<
       const offCanvas = document.createElement('canvas');
       offCanvas.width = res;
       offCanvas.height = res;
-      const ctx = offCanvas.getContext('2d', { willReadFrequently: true });
+      const ctx = offCanvas.getContext('2d', { willReadFrequently: !isMp4 });
       if (!ctx) return null;
 
       let tempStickers = options.startFromSolved
@@ -338,20 +368,25 @@ export const PuzzleViewport3D = forwardRef<
           };
       let tempIvyParity: IvyParity = options.startFromSolved ? 0 : savedIvyParity;
 
+      const applyStickersToBuilt = (stickerList: StickerState[]) => {
+        for (let i = 0; i < built.stickerMeshes.length; i++) {
+          if (stickerList[i]) {
+            applyStickerStateToMesh(
+              built.stickerMeshes[i],
+              stickerList[i],
+              puzzleOpacityRef.current,
+            );
+          }
+        }
+      };
+
       const syncTempToBuilt = () => {
         if (pType === 'sq1' && built.sq1PieceGroups) {
           applySq1StateToBuilt(built.sq1PieceGroups, tempSq1);
+          applyStickersToBuilt(tempStickers);
         } else if (pType === 'fisher' && built.fisherPieceGroups) {
           eng.applyFisherPosesToBuilt(tempFisher);
-          for (let i = 0; i < built.stickerMeshes.length; i++) {
-            if (tempStickers[i]) {
-              applyStickerStateToMesh(
-                built.stickerMeshes[i],
-                tempStickers[i],
-                puzzleOpacityRef.current,
-              );
-            }
-          }
+          applyStickersToBuilt(tempStickers);
         } else if (pType === 'ivy' && built.ivyParityVariants) {
           applyIvyParityToBuilt(
             built,
@@ -360,25 +395,24 @@ export const PuzzleViewport3D = forwardRef<
             puzzleOpacityRef.current,
           );
         } else {
-          for (let i = 0; i < built.stickerMeshes.length; i++) {
-            if (tempStickers[i]) {
-              applyStickerStateToMesh(
-                built.stickerMeshes[i],
-                tempStickers[i],
-                puzzleOpacityRef.current,
-              );
-            }
-          }
+          applyStickersToBuilt(tempStickers);
         }
       };
 
-      const isTransparent = options.background === 'transparent';
+      // MP4 never supports alpha transparency; always render on a solid backdrop
+      const isTransparent = !isMp4 && options.background === 'transparent';
       const bgHex = options.background === 'light' ? 0xe5e7eb : 0x121417;
       const bgCss = options.background === 'light' ? '#e5e7eb' : '#121417';
 
-      const gif = GIFEncoder();
+      const gif = isMp4 ? null : GIFEncoder();
+      let mp4Target: BufferTarget | null = null;
+      let mp4Output: Output | null = null;
+      let videoSource: CanvasSource | null = null;
+      let mp4CursorSec = 0;
+      let mp4Started = false;
+      let mp4Finalized = false;
 
-      const captureFrame = (delayMs: number) => {
+      const renderToOffCanvas = () => {
         renderer.clear();
         renderer.render(scene, camera);
 
@@ -389,32 +423,86 @@ export const PuzzleViewport3D = forwardRef<
           ctx.fillRect(0, 0, res, res);
         }
         ctx.drawImage(renderer.domElement, 0, 0, res, res);
+      };
+
+      const emitMp4Hold = async (durationMs: number) => {
+        if (!videoSource) return;
+        const totalSec = Math.max(1 / fps, durationMs / 1000);
+        const maxSliceSec = 0.25;
+        let remaining = totalSec;
+        while (remaining > 1e-4) {
+          const slice = remaining > maxSliceSec ? maxSliceSec : remaining;
+          await videoSource.add(mp4CursorSec, slice);
+          mp4CursorSec += slice;
+          remaining -= slice;
+        }
+      };
+
+      const captureFrame = async (delayMs: number, holdExtraMs = 0) => {
+        renderToOffCanvas();
+
+        if (isMp4) {
+          await emitMp4Hold(Math.max(16, delayMs));
+          if (holdExtraMs > 0) {
+            await emitMp4Hold(holdExtraMs);
+          }
+          return;
+        }
+
+        if (!gif) return;
         const rgba = ctx.getImageData(0, 0, res, res).data;
+        const frameDelay = Math.max(20, Math.round(delayMs + holdExtraMs));
 
         if (isTransparent) {
-          // Clean 1-bit alpha cutoff to prevent dark haloing on transparent GIF edges
-          for (let i = 0; i < rgba.length; i += 4) {
-            if (rgba[i + 3] < 128) {
-              rgba[i] = 0;
-              rgba[i + 1] = 0;
-              rgba[i + 2] = 0;
-              rgba[i + 3] = 0;
-            } else {
-              rgba[i + 3] = 255;
+          // Quantize opaque pixels at rgb565 (255 colors) and reserve index 0 for transparency
+          // so custom sticker colors stay faithful without 4-bit rgba4444 color shifting.
+          const pixelCount = res * res;
+          let opaqueCount = 0;
+          for (let p = 0; p < pixelCount; p++) {
+            if (rgba[p * 4 + 3] >= 128) opaqueCount++;
+          }
+
+          if (opaqueCount === 0) {
+            gif.writeFrame(new Uint8Array(pixelCount), res, res, {
+              palette: [[0, 0, 0]],
+              delay: frameDelay,
+              repeat: 0,
+              transparent: true,
+              transparentIndex: 0,
+              dispose: 2,
+            });
+            return;
+          }
+
+          const opaqueRgba = new Uint8Array(opaqueCount * 4);
+          let w = 0;
+          for (let p = 0; p < pixelCount; p++) {
+            const base = p * 4;
+            if (rgba[base + 3] >= 128) {
+              opaqueRgba[w++] = rgba[base];
+              opaqueRgba[w++] = rgba[base + 1];
+              opaqueRgba[w++] = rgba[base + 2];
+              opaqueRgba[w++] = 255;
             }
           }
-          const palette = quantize(rgba, 256, {
-            format: 'rgba4444',
-            oneBitAlpha: true,
-          });
-          const index = applyPalette(rgba, palette, 'rgba4444');
-          const transparentIndex = palette.findIndex((c) => c[3] === 0);
+
+          const rgbPalette = quantize(opaqueRgba, 255, { format: 'rgb565' });
+          const opaqueIndices = applyPalette(opaqueRgba, rgbPalette, 'rgb565');
+          const palette: number[][] = [[0, 0, 0], ...rgbPalette];
+          const index = new Uint8Array(pixelCount);
+          let r = 0;
+          for (let p = 0; p < pixelCount; p++) {
+            if (rgba[p * 4 + 3] >= 128) {
+              index[p] = opaqueIndices[r++] + 1;
+            }
+          }
+
           gif.writeFrame(index, res, res, {
             palette,
-            delay: Math.max(20, Math.round(delayMs)),
+            delay: frameDelay,
             repeat: 0,
-            transparent: transparentIndex >= 0,
-            transparentIndex: transparentIndex >= 0 ? transparentIndex : 0,
+            transparent: true,
+            transparentIndex: 0,
             dispose: 2,
           });
         } else {
@@ -422,7 +510,7 @@ export const PuzzleViewport3D = forwardRef<
           const index = applyPalette(rgba, palette, 'rgb565');
           gif.writeFrame(index, res, res, {
             palette,
-            delay: Math.max(20, Math.round(delayMs)),
+            delay: frameDelay,
             repeat: 0,
             dispose: 1,
           });
@@ -430,6 +518,21 @@ export const PuzzleViewport3D = forwardRef<
       };
 
       try {
+        if (isMp4) {
+          mp4Target = new BufferTarget();
+          mp4Output = new Output({
+            format: new Mp4OutputFormat({ fastStart: 'in-memory' }),
+            target: mp4Target,
+          });
+          videoSource = new CanvasSource(offCanvas, {
+            codec: 'avc',
+            quality: QUALITY_HIGH,
+          });
+          mp4Output.addVideoTrack(videoSource, { frameRate: fps });
+          await mp4Output.start();
+          mp4Started = true;
+        }
+
         renderer.setPixelRatio(1);
         renderer.setSize(res, res, false);
         camera.fov = BASE_CAMERA_FOV;
@@ -439,7 +542,7 @@ export const PuzzleViewport3D = forwardRef<
 
         syncTempToBuilt();
         options.onProgress?.(0.02);
-        captureFrame(Math.max(40, options.pauseStartMs));
+        await captureFrame(Math.max(40, options.pauseStartMs));
 
         const stepsPerMove = Math.max(
           2,
@@ -520,7 +623,7 @@ export const PuzzleViewport3D = forwardRef<
             const isLastMove = mIdx === moves.length - 1;
             const extraDelay =
               isLastStep && !isLastMove ? Math.max(0, options.betweenMoveMs) : 0;
-            captureFrame(stepDelay + extraDelay);
+            await captureFrame(stepDelay, extraDelay);
           }
 
           // Commit move to temp state and restore piece hierarchy
@@ -558,15 +661,7 @@ export const PuzzleViewport3D = forwardRef<
                 puzzleOpacityRef.current,
               );
             } else {
-              for (let i = 0; i < built.stickerMeshes.length; i++) {
-                if (tempStickers[i]) {
-                  applyStickerStateToMesh(
-                    built.stickerMeshes[i],
-                    tempStickers[i],
-                    puzzleOpacityRef.current,
-                  );
-                }
-              }
+              applyStickersToBuilt(tempStickers);
             }
           } else {
             for (const p of slicePieces) {
@@ -576,15 +671,7 @@ export const PuzzleViewport3D = forwardRef<
             }
             turnPivot.quaternion.identity();
             tempStickers = applyTurnMoveToStickers(pType, tempStickers, effMove);
-            for (let i = 0; i < built.stickerMeshes.length; i++) {
-              if (tempStickers[i]) {
-                applyStickerStateToMesh(
-                  built.stickerMeshes[i],
-                  tempStickers[i],
-                  puzzleOpacityRef.current,
-                );
-              }
-            }
+            applyStickersToBuilt(tempStickers);
           }
 
           options.onProgress?.(0.05 + 0.9 * ((mIdx + 1) / moves.length));
@@ -592,25 +679,42 @@ export const PuzzleViewport3D = forwardRef<
           await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
         }
 
-        captureFrame(Math.max(60, options.pauseEndMs));
-        gif.finish();
-        options.onProgress?.(1);
-        return new Blob([gif.bytes()], { type: 'image/gif' });
+        await captureFrame(Math.max(60, options.pauseEndMs));
+
+        if (isMp4 && mp4Output && videoSource && mp4Target) {
+          videoSource.close();
+          await mp4Output.finalize();
+          mp4Finalized = true;
+          if (!mp4Target.buffer) {
+            throw new Error('MP4_EMPTY');
+          }
+          options.onProgress?.(1);
+          return new Blob([mp4Target.buffer], { type: 'video/mp4' });
+        }
+
+        if (gif) {
+          gif.finish();
+          options.onProgress?.(1);
+          return new Blob([gif.bytes()], { type: 'image/gif' });
+        }
+        return null;
+      } catch (err) {
+        if (mp4Output && mp4Started && !mp4Finalized) {
+          try {
+            await mp4Output.cancel();
+          } catch {
+            // ignore cancel error
+          }
+        }
+        throw err;
       } finally {
         turnPivot.quaternion.identity();
         if (pType === 'sq1' && built.sq1PieceGroups) {
           applySq1StateToBuilt(built.sq1PieceGroups, savedSq1);
+          applyStickersToBuilt(savedStickers);
         } else if (pType === 'fisher' && built.fisherPieceGroups) {
           eng.applyFisherPosesToBuilt(savedFisher);
-          for (let i = 0; i < built.stickerMeshes.length; i++) {
-            if (savedStickers[i]) {
-              applyStickerStateToMesh(
-                built.stickerMeshes[i],
-                savedStickers[i],
-                puzzleOpacityRef.current,
-              );
-            }
-          }
+          applyStickersToBuilt(savedStickers);
         } else if (pType === 'ivy' && built.ivyParityVariants) {
           applyIvyParityToBuilt(
             built,
@@ -619,15 +723,7 @@ export const PuzzleViewport3D = forwardRef<
             puzzleOpacityRef.current,
           );
         } else {
-          for (let i = 0; i < built.stickerMeshes.length; i++) {
-            if (savedStickers[i]) {
-              applyStickerStateToMesh(
-                built.stickerMeshes[i],
-                savedStickers[i],
-                puzzleOpacityRef.current,
-              );
-            }
-          }
+          applyStickersToBuilt(savedStickers);
         }
 
         const restoredAspect = prevW / prevH;
@@ -783,6 +879,21 @@ export const PuzzleViewport3D = forwardRef<
     const camQuat = new THREE.Quaternion();
     quatFromPosition(camera.position, camQuat);
 
+    // Restore caller's live camera angles when mounting back from 2D net view
+    const initAngles = initialCameraAnglesRef.current;
+    if (initAngles) {
+      const clampedX = THREE.MathUtils.clamp(initAngles.x, -180, 180);
+      const clampedY = THREE.MathUtils.clamp(initAngles.y, -180, 180);
+      const clampedZ = THREE.MathUtils.clamp(initAngles.z, -180, 180);
+      _readEuler.set(
+        THREE.MathUtils.degToRad(-clampedX),
+        THREE.MathUtils.degToRad(clampedY),
+        THREE.MathUtils.degToRad(clampedZ),
+        'YXZ',
+      );
+      camQuat.setFromEuler(_readEuler).normalize();
+    }
+
     const applyCameraTransform = () => {
       camera.quaternion.copy(camQuat);
       camera.position.set(0, 0, camDistance).applyQuaternion(camQuat);
@@ -803,7 +914,12 @@ export const PuzzleViewport3D = forwardRef<
     let lastOrbitMoveTime = 0;
 
     let suppressAngleEmit = false;
-    const lastEmittedAngles: CameraAngles = { x: 30, y: 42, z: 0 };
+    _readEuler.setFromQuaternion(camQuat, 'YXZ');
+    const lastEmittedAngles: CameraAngles = {
+      x: Math.round(THREE.MathUtils.radToDeg(-_readEuler.x)) || 0,
+      y: Math.round(THREE.MathUtils.radToDeg(_readEuler.y)) || 0,
+      z: Math.round(THREE.MathUtils.radToDeg(_readEuler.z)) || 0,
+    };
     let lastTime = performance.now();
 
     const applyScreenOrbitDelta = (yawRad: number, pitchRad: number, rollRad = 0) => {

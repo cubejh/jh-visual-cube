@@ -85,7 +85,10 @@ export type IvyParity = 0 | 1;
 
 export type GifBackgroundMode = 'transparent' | 'dark' | 'light';
 
+export type AnimationExportFormat = 'gif' | 'mp4';
+
 export interface GifExportOptions {
+  format?: AnimationExportFormat;
   resolution: number;
   moveDurationMs: number;
   fps: number;
@@ -94,6 +97,7 @@ export interface GifExportOptions {
   betweenMoveMs: number;
   background: GifBackgroundMode;
   startFromSolved: boolean;
+  stickers?: StickerState[];
   onProgress?: (progress: number) => void;
 }
 

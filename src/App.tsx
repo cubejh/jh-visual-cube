@@ -790,11 +790,13 @@ export default function App() {
         await new Promise<void>((r) => requestAnimationFrame(() => r()));
       }
       return (
-        (await viewport3DRef.current?.exportAlgorithmGif(moves, options)) ??
-        null
+        (await viewport3DRef.current?.exportAlgorithmGif(moves, {
+          ...options,
+          stickers: options.stickers ?? activeStickers,
+        })) ?? null
       );
     },
-    [],
+    [activeStickers],
   );
 
   useEffect(() => {
@@ -1154,18 +1156,18 @@ export default function App() {
           <button
             type="button"
             onClick={handleOpenGifModal}
-            aria-label={isZh ? '匯出 GIF 動畫' : 'Export GIF'}
+            aria-label={isZh ? '匯出動畫 GIF / MP4' : 'Export Animation GIF / MP4'}
             title={
               isZh
-                ? '輸入轉動公式並匯出 GIF 動畫'
-                : 'Enter moves and export animated GIF'
+                ? '依目前視角與配色匯出 GIF 或 MP4 動畫'
+                : 'Export animated GIF or MP4 from the current angle and colors'
             }
             className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md bg-[#111317] hover:bg-white/10 border border-white/15 text-neutral-200 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer"
           >
             <Film className="w-3.5 h-3.5 shrink-0" />
-            <span className="sm:hidden">GIF</span>
+            <span className="sm:hidden">{isZh ? '動畫' : 'Video'}</span>
             <span className="hidden sm:inline">
-              {isZh ? '匯出 GIF' : 'Export GIF'}
+              {isZh ? '匯出動畫' : 'Export Video'}
             </span>
           </button>
         </div>
@@ -1426,13 +1428,13 @@ export default function App() {
                       onClick={handleOpenGifModal}
                       title={
                         isZh
-                          ? '依輸入轉動匯出 GIF 動畫'
-                          : 'Export moves as animated GIF'
+                          ? '依目前視角與配色匯出 GIF / MP4 動畫'
+                          : 'Export moves as GIF or MP4'
                       }
                       className="inline-flex items-center gap-1 px-2 py-1.5 rounded bg-[#111317] hover:bg-white/10 border border-white/15 text-neutral-200 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer shrink-0"
                     >
                       <Film className="w-3 h-3" />
-                      GIF
+                      {isZh ? '動畫' : 'Video'}
                     </button>
                   </div>
                 </div>
@@ -1825,6 +1827,7 @@ export default function App() {
               dragPaintMode={dragPaintMode}
               lightIntensity={lightIntensityPct / 100}
               puzzleOpacity={puzzleOpacity}
+              initialCameraAngles={cameraAngles}
               onStickerClick={handleStickerClick}
               onTurnCommit={handleTurnCommit}
               onSq1StateChange={handleSq1StateChange}
@@ -1924,6 +1927,7 @@ export default function App() {
         lang={lang}
         puzzleType={puzzleType}
         definition={definition}
+        cameraAngles={cameraAngles}
         initialAlgorithm={algInput}
         onAlgorithmChange={setAlgInput}
         onGenerateGif={handleGenerateGif}

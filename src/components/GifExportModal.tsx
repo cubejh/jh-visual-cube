@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Film, Loader2, Sparkles, X } from 'lucide-react';
+import { Camera, Download, Film, Loader2, Sparkles, X } from 'lucide-react';
 import { parseAlgorithm, TurnMoveSpec } from '../three/puzzleMoves';
 import {
+  AnimationExportFormat,
+  CameraAngles,
   GifBackgroundMode,
   GifExportOptions,
   Lang,
@@ -14,6 +16,7 @@ interface GifExportModalProps {
   lang: Lang;
   puzzleType: PuzzleType;
   definition: PuzzleDefinition;
+  cameraAngles: CameraAngles;
   initialAlgorithm: string;
   onAlgorithmChange: (alg: string) => void;
   onGenerateGif: (
@@ -44,12 +47,15 @@ const SAMPLE_ALGORITHMS: Partial<Record<PuzzleType, string>> = {
   penta2: "R2 U F2 U' R2",
 };
 
-const RESOLUTIONS = [320, 480, 640] as const;
+const FORMAT_RESOLUTIONS: Record<AnimationExportFormat, readonly number[]> = {
+  gif: [320, 480, 640],
+  mp4: [480, 720, 1080],
+};
 
 const SPEED_PRESETS = [
-  { id: 'slow', zh: '慢', en: 'Slow', moveMs: 420, betweenMs: 110, fps: 18 },
-  { id: 'normal', zh: '中', en: 'Normal', moveMs: 260, betweenMs: 70, fps: 20 },
-  { id: 'fast', zh: '快', en: 'Fast', moveMs: 160, betweenMs: 40, fps: 22 },
+  { id: 'slow', zh: '慢', en: 'Slow', moveMs: 420, betweenMs: 110, fps: 18, mp4Fps: 24 },
+  { id: 'normal', zh: '中', en: 'Normal', moveMs: 260, betweenMs: 70, fps: 20, mp4Fps: 30 },
+  { id: 'fast', zh: '快', en: 'Fast', moveMs: 160, betweenMs: 40, fps: 22, mp4Fps: 30 },
 ] as const;
 
 type SpeedPresetId = (typeof SPEED_PRESETS)[number]['id'];
@@ -65,6 +71,7 @@ export function GifExportModal({
   lang,
   puzzleType,
   definition,
+  cameraAngles,
   initialAlgorithm,
   onAlgorithmChange,
   onGenerateGif,
@@ -72,6 +79,7 @@ export function GifExportModal({
 }: GifExportModalProps) {
   const isZh = lang === 'zh';
   const [draft, setDraft] = useState(initialAlgorithm);
+  const [format, setFormat] = useState<AnimationExportFormat>('gif');
   const [resolution, setResolution] = useState<number>(480);
   const [speedId, setSpeedId] = useState<SpeedPresetId>('normal');
   const [background, setBackground] = useState<GifBackgroundMode>('transparent');
@@ -81,6 +89,8 @@ export function GifExportModal({
   const [progress, setProgress] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewFormat, setPreviewFormat] = useState<AnimationExportFormat>('gif');
+  const [previewRes, setPreviewRes] = useState<number>(480);
   const [previewBg, setPreviewBg] = useState<GifBackgroundMode>('transparent');
   const [previewSize, setPreviewSize] = useState<number>(0);
   const previewUrlRef = useRef<string | null>(null);
@@ -127,6 +137,21 @@ export function GifExportModal({
   );
 
   const sampleAlg = SAMPLE_ALGORITHMS[puzzleType] ?? "R U R' U'";
+  const resolutionOptions = FORMAT_RESOLUTIONS[format];
+  const formatUpper = format.toUpperCase();
+
+  const handleFormatChange = (nextFormat: AnimationExportFormat) => {
+    if (nextFormat === format || generating) return;
+    setFormat(nextFormat);
+    setErrorMsg(null);
+    const allowed = FORMAT_RESOLUTIONS[nextFormat];
+    if (!allowed.includes(resolution)) {
+      setResolution(nextFormat === 'mp4' ? 720 : 480);
+    }
+    if (nextFormat === 'mp4' && background === 'transparent') {
+      setBackground('dark');
+    }
+  };
 
   if (!open) return null;
 
@@ -134,6 +159,8 @@ export function GifExportModal({
     if (parsed.moves.length === 0 || generating) return;
     const speed =
       SPEED_PRESETS.find((s) => s.id === speedId) ?? SPEED_PRESETS[1];
+    const effectiveBg: GifBackgroundMode =
+      format === 'mp4' && background === 'transparent' ? 'dark' : background;
 
     setGenerating(true);
     setProgress(0);
@@ -142,13 +169,14 @@ export function GifExportModal({
 
     try {
       const blob = await onGenerateGif(parsed.moves, {
+        format,
         resolution,
         moveDurationMs: speed.moveMs,
-        fps: speed.fps,
+        fps: format === 'mp4' ? speed.mp4Fps : speed.fps,
         pauseStartMs: 420,
         pauseEndMs: 750,
         betweenMoveMs: speed.betweenMs,
-        background,
+        background: effectiveBg,
         startFromSolved,
         onProgress: (p) => setProgress(p),
       });
@@ -156,8 +184,8 @@ export function GifExportModal({
       if (!blob) {
         setErrorMsg(
           isZh
-            ? '無法建立 GIF 動畫，請確認 3D 畫布已載入並輸入有效轉動。'
-            : 'Unable to create GIF. Ensure the 3D view is ready and moves are valid.',
+            ? `無法建立 ${formatUpper} 動畫，請確認 3D 畫布已載入並輸入有效轉動。`
+            : `Unable to create ${formatUpper}. Ensure the 3D view is ready and moves are valid.`,
         );
         return;
       }
@@ -165,14 +193,25 @@ export function GifExportModal({
       const url = URL.createObjectURL(blob);
       previewUrlRef.current = url;
       setPreviewUrl(url);
-      setPreviewBg(background);
+      setPreviewFormat(format);
+      setPreviewRes(resolution);
+      setPreviewBg(effectiveBg);
       setPreviewSize(blob.size);
-    } catch {
-      setErrorMsg(
-        isZh
-          ? '匯出 GIF 時發生錯誤，請嘗試降低解析度或減少步數。'
-          : 'Failed to export GIF. Try a lower resolution or fewer moves.',
-      );
+    } catch (err) {
+      const code = err instanceof Error ? err.message : '';
+      if (code === 'MP4_UNSUPPORTED') {
+        setErrorMsg(
+          isZh
+            ? '此瀏覽器目前不支援 MP4 (H.264) 編碼，請改用 Chrome / Edge / Safari 或切換為 GIF 匯出。'
+            : 'MP4 (H.264) encoding is not supported in this browser. Try Chrome, Edge, Safari, or export as GIF.',
+        );
+      } else {
+        setErrorMsg(
+          isZh
+            ? `匯出 ${formatUpper} 時發生錯誤，請嘗試降低解析度或減少步數。`
+            : `Failed to export ${formatUpper}. Try a lower resolution or fewer moves.`,
+        );
+      }
     } finally {
       setGenerating(false);
     }
@@ -181,7 +220,7 @@ export function GifExportModal({
   const handleDownload = () => {
     if (!previewUrl) return;
     const link = document.createElement('a');
-    link.download = `jh-visual-cube-${puzzleType}-${resolution}px.gif`;
+    link.download = `jh-visual-cube-${puzzleType}-${previewRes}px.${previewFormat}`;
     link.href = previewUrl;
     document.body.appendChild(link);
     link.click();
@@ -207,13 +246,13 @@ export function GifExportModal({
             <Film className="w-4 h-4 text-neutral-200" />
             <div>
               <h2 className="text-sm font-semibold text-neutral-100">
-                {isZh ? '匯出轉動動畫 GIF' : 'Export Turn Animation GIF'} ·{' '}
+                {isZh ? '匯出轉動動畫' : 'Export Turn Animation'} ·{' '}
                 {puzzleTitle}
               </h2>
               <p className="text-xs text-neutral-400 mt-0.5">
                 {isZh
-                  ? '輸入公式或轉動步驟，依照目前 3D 視角渲染循環 GIF 動畫'
-                  : 'Enter moves to render a looping GIF from the current 3D camera angle'}
+                  ? '套用目前 3D 視角與貼紙配色，輸出 GIF 或 MP4 動畫'
+                  : 'Uses your live 3D camera angle and sticker colors for GIF or MP4'}
               </p>
             </div>
           </div>
@@ -222,7 +261,7 @@ export function GifExportModal({
             disabled={generating}
             onClick={onClose}
             className="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 disabled:opacity-40 transition-colors cursor-pointer"
-            aria-label={isZh ? '關閉 GIF 匯出視窗' : 'Close GIF export modal'}
+            aria-label={isZh ? '關閉動畫匯出視窗' : 'Close animation export modal'}
           >
             <X className="w-4 h-4" />
           </button>
@@ -230,6 +269,26 @@ export function GifExportModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {/* Live Camera & Palette Summary */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#111317] border border-white/10 px-3 py-2 text-[11px] text-neutral-300">
+            <span className="inline-flex items-center gap-1.5">
+              <Camera className="w-3.5 h-3.5 text-neutral-400" />
+              {isZh ? '目前視角' : 'Live angle'}:{' '}
+              <span className="font-mono text-neutral-100 tabular-nums">
+                X {cameraAngles.x}° / Y {cameraAngles.y}° / Z {cameraAngles.z}°
+              </span>
+            </span>
+            <span className="text-neutral-400">
+              {startFromSolved
+                ? isZh
+                  ? '使用預設還原配色'
+                  : 'Using solved default colors'
+                : isZh
+                  ? '套用目前貼紙配色'
+                  : 'Using current sticker colors'}
+            </span>
+          </div>
+
           {/* Algorithm Input */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
@@ -284,18 +343,54 @@ export function GifExportModal({
             </div>
           </div>
 
+          {/* Format Selector */}
+          <div className="rounded-lg bg-[#111317] border border-white/10 p-2.5 space-y-1.5">
+            <span className="text-[11px] font-medium text-neutral-400 block">
+              {isZh ? '輸出格式' : 'Export Format'}
+            </span>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  ['gif', 'GIF (.gif)', isZh ? '支援透明背景與循環' : 'Looping, supports alpha'],
+                  ['mp4', 'MP4 (.mp4)', isZh ? '高畫質 H.264 影片' : 'High-quality H.264 video'],
+                ] as const
+              ).map(([fmt, title, desc]) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  disabled={generating}
+                  onClick={() => handleFormatChange(fmt)}
+                  className={`flex flex-col items-start px-3 py-2 rounded-md border text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                    format === fmt
+                      ? 'bg-neutral-100 border-neutral-100 text-neutral-950'
+                      : 'bg-[#181b21] border-white/10 text-neutral-200 hover:border-white/25 hover:text-white'
+                  }`}
+                >
+                  <span className="font-mono text-xs font-semibold">{title}</span>
+                  <span
+                    className={`text-[10px] mt-0.5 ${
+                      format === fmt ? 'text-neutral-700' : 'text-neutral-400'
+                    }`}
+                  >
+                    {desc}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Options Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {/* Start State */}
             <div className="rounded-lg bg-[#111317] border border-white/10 p-2.5 space-y-1.5">
               <span className="text-[11px] font-medium text-neutral-400 block">
-                {isZh ? '起始狀態' : 'Starting State'}
+                {isZh ? '配色 / 起始狀態' : 'Colors & Starting State'}
               </span>
               <div className="grid grid-cols-2 gap-1">
                 {(
                   [
-                    [false, isZh ? '目前狀態' : 'Current'],
-                    [true, isZh ? '還原狀態' : 'Solved'],
+                    [false, isZh ? '目前配色' : 'Current'],
+                    [true, isZh ? '預設還原' : 'Solved'],
                   ] as const
                 ).map(([val, label]) => (
                   <button
@@ -321,7 +416,7 @@ export function GifExportModal({
                 {isZh ? '輸出尺寸' : 'Resolution'}
               </span>
               <div className="grid grid-cols-3 gap-1">
-                {RESOLUTIONS.map((res) => (
+                {resolutionOptions.map((res) => (
                   <button
                     key={res}
                     type="button"
@@ -365,9 +460,16 @@ export function GifExportModal({
 
             {/* Background */}
             <div className="rounded-lg bg-[#111317] border border-white/10 p-2.5 space-y-1.5">
-              <span className="text-[11px] font-medium text-neutral-400 block">
-                {isZh ? '背景樣式' : 'Background'}
-              </span>
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-neutral-400">
+                  {isZh ? '背景樣式' : 'Background'}
+                </span>
+                {format === 'mp4' && (
+                  <span className="text-[10px] text-neutral-500">
+                    {isZh ? 'MP4 不支援透明' : 'No alpha in MP4'}
+                  </span>
+                )}
+              </div>
               <div className="grid grid-cols-3 gap-1">
                 {(
                   [
@@ -375,21 +477,33 @@ export function GifExportModal({
                     ['dark', isZh ? '深色' : 'Dark'],
                     ['light', isZh ? '淺色' : 'Light'],
                   ] as [GifBackgroundMode, string][]
-                ).map(([bg, label]) => (
-                  <button
-                    key={bg}
-                    type="button"
-                    disabled={generating}
-                    onClick={() => setBackground(bg)}
-                    className={`py-1.5 rounded text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
-                      background === bg
-                        ? 'bg-neutral-100 text-neutral-950'
-                        : 'bg-[#181b21] text-neutral-300 hover:text-white'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+                ).map(([bg, label]) => {
+                  const disabledByMp4 = format === 'mp4' && bg === 'transparent';
+                  return (
+                    <button
+                      key={bg}
+                      type="button"
+                      disabled={generating || disabledByMp4}
+                      onClick={() => setBackground(bg)}
+                      title={
+                        disabledByMp4
+                          ? isZh
+                            ? 'MP4 格式不支援透明背景'
+                            : 'MP4 does not support transparent backgrounds'
+                          : undefined
+                      }
+                      className={`py-1.5 rounded text-xs font-medium transition-colors disabled:opacity-35 disabled:cursor-not-allowed ${
+                        disabledByMp4 ? '' : 'cursor-pointer'
+                      } ${
+                        background === bg && !disabledByMp4
+                          ? 'bg-neutral-100 text-neutral-950'
+                          : 'bg-[#181b21] text-neutral-300 hover:text-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -400,7 +514,9 @@ export function GifExportModal({
               <div className="flex items-center justify-between text-xs text-neutral-200">
                 <span className="inline-flex items-center gap-1.5">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  {isZh ? '正在渲染並編碼 GIF 動畫...' : 'Rendering & encoding GIF...'}
+                  {isZh
+                    ? `正在渲染並編碼 ${formatUpper} 動畫...`
+                    : `Rendering & encoding ${formatUpper}...`}
                 </span>
                 <span className="font-mono tabular-nums">
                   {Math.round(progress * 100)}%
@@ -433,15 +549,30 @@ export function GifExportModal({
                       : 'bg-[#121417]'
                 }`}
               >
-                <img
-                  src={previewUrl}
-                  alt={isZh ? 'GIF 動畫預覽' : 'GIF animation preview'}
-                  className="w-full h-full object-contain"
-                />
+                {previewFormat === 'mp4' ? (
+                  <video
+                    key={previewUrl}
+                    src={previewUrl}
+                    controls
+                    autoPlay
+                    loop
+                    muted
+                    playsInline
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <img
+                    src={previewUrl}
+                    alt={isZh ? 'GIF 動畫預覽' : 'GIF animation preview'}
+                    className="w-full h-full object-contain"
+                  />
+                )}
               </div>
               <div className="flex items-center gap-3 text-[11px] text-neutral-400 font-mono">
+                <span>{previewFormat.toUpperCase()}</span>
+                <span>·</span>
                 <span>
-                  {resolution}×{resolution}px
+                  {previewRes}×{previewRes}px
                 </span>
                 <span>·</span>
                 <span>{formatFileSize(previewSize)}</span>
@@ -473,13 +604,13 @@ export function GifExportModal({
               ) : (
                 <Film className="w-3.5 h-3.5" />
               )}
-              {previewUrl
+              {previewUrl && previewFormat === format
                 ? isZh
                   ? '重新生成'
                   : 'Regenerate'
                 : isZh
-                  ? '生成 GIF'
-                  : 'Generate GIF'}
+                  ? `生成 ${formatUpper}`
+                  : `Generate ${formatUpper}`}
             </button>
 
             {previewUrl && !generating && (
@@ -489,7 +620,9 @@ export function GifExportModal({
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-neutral-950 transition-colors cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                {isZh ? '下載 GIF' : 'Download GIF'}
+                {isZh
+                  ? `下載 ${previewFormat.toUpperCase()}`
+                  : `Download ${previewFormat.toUpperCase()}`}
               </button>
             )}
           </div>
@@ -498,3 +631,4 @@ export function GifExportModal({
     </div>
   );
 }
+
