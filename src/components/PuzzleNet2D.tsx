@@ -19,7 +19,17 @@ import {
   SQ1_EQUATOR_STICKERS,
   SQ1_SEAM_DEG,
 } from '../three/sq1Model';
-import { PuzzleType, Sq1State, StickerState } from '../types/puzzle';
+import {
+  evalPenta2PieceRadius,
+  getPenta2PieceHalfRad,
+  PENTA2_PIECES,
+} from '../three/penta2Model';
+import {
+  IvyParity,
+  PuzzleType,
+  Sq1State,
+  StickerState,
+} from '../types/puzzle';
 
 export interface PuzzleNet2DHandle {
   exportPng: (resolution: number) => Promise<string | null>;
@@ -29,6 +39,7 @@ interface PuzzleNet2DProps {
   puzzleType: PuzzleType;
   stickers: StickerState[];
   sq1State?: Sq1State;
+  ivyParity?: IvyParity;
   onStickerClick: (index: number, isSecondary?: boolean) => void;
   compact?: boolean;
   lang?: 'zh' | 'en';
@@ -257,18 +268,20 @@ function buildPolygonCubeNet(
   };
 }
 
-function buildIvyNet(): NetGeometryData {
+function buildIvyNet(ivyParity: IvyParity = 0): NetGeometryData {
   const faceSize = 140;
   const gap = 14;
   const pad = 28;
   const step = faceSize + gap;
+  const flipDiag = (d: 'BL-TR' | 'TL-BR'): 'BL-TR' | 'TL-BR' =>
+    ivyParity === 1 ? (d === 'BL-TR' ? 'TL-BR' : 'BL-TR') : d;
   const placements: { id: string; gx: number; gy: number; diag: 'BL-TR' | 'TL-BR' }[] = [
-    { id: 'U', gx: 1, gy: 0, diag: 'TL-BR' },
-    { id: 'R', gx: 2, gy: 1, diag: 'TL-BR' },
-    { id: 'F', gx: 1, gy: 1, diag: 'BL-TR' },
-    { id: 'D', gx: 1, gy: 2, diag: 'TL-BR' },
-    { id: 'L', gx: 0, gy: 1, diag: 'TL-BR' },
-    { id: 'B', gx: 3, gy: 1, diag: 'BL-TR' },
+    { id: 'U', gx: 1, gy: 0, diag: flipDiag('TL-BR') },
+    { id: 'R', gx: 2, gy: 1, diag: flipDiag('TL-BR') },
+    { id: 'F', gx: 1, gy: 1, diag: flipDiag('BL-TR') },
+    { id: 'D', gx: 1, gy: 2, diag: flipDiag('TL-BR') },
+    { id: 'L', gx: 0, gy: 1, diag: flipDiag('TL-BR') },
+    { id: 'B', gx: 3, gy: 1, diag: flipDiag('BL-TR') },
   ];
 
   const bgShapes: NetGeometryData['bgShapes'] = [];
@@ -832,12 +845,189 @@ function buildSq1Net(sq1State: Sq1State): NetGeometryData {
   };
 }
 
+function buildPenta2Net(): NetGeometryData {
+  // Unfolded 5-Axis 2x2 prism net (30 stickers):
+  //   Top:    U curved Reuleaux triangle (6 stickers: 3 Big Corners + 3 Small Edges, F edge at bottom)
+  //   Middle: L, F, R lateral faces (each 2 rows x 3 columns: Big Corner | Small Edge | Big Corner)
+  //   Bottom: D curved Reuleaux triangle (6 stickers, F edge at top)
+  const width = 590;
+  const height = 570;
+  const cx = width / 2;
+  const scale = 68;
+  const uCy = 132;
+  const sideTopY = 228;
+  const faceW = 166;
+  const faceH = 114;
+  const gapX = 16;
+  const dCy = 438;
+
+  const bgShapes: NetGeometryData['bgShapes'] = [];
+  const stickers: SvgPolygonItem[] = [];
+  const labels: NetFaceLabel[] = [];
+
+  const toCapSvg = (layer: 'U' | 'D', x: number, z: number) =>
+    layer === 'U' ? new THREE.Vector2(cx + x, uCy + z) : new THREE.Vector2(cx + x, dCy - z);
+
+  // Build U and D curved Reuleaux triangular caps (each has 3 Big Corners + 3 Small Edges)
+  const buildCap = (layer: 'U' | 'D') => {
+    const outerBgPts: THREE.Vector2[] = [];
+    const bgStepsPerSlot = 12;
+    for (let slot = 0; slot < 6; slot++) {
+      const kind = slot % 2 === 0 ? 'edge' : 'corner';
+      const halfRad = getPenta2PieceHalfRad(kind);
+      const centerA = THREE.MathUtils.degToRad(slot * 60);
+      for (let i = 0; i < bgStepsPerSlot; i++) {
+        const delta = -halfRad + (i / bgStepsPerSlot) * (halfRad * 2);
+        const theta = centerA + delta;
+        const r = evalPenta2PieceRadius(kind, delta) * scale + 4;
+        outerBgPts.push(toCapSvg(layer, r * Math.sin(theta), r * Math.cos(theta)));
+      }
+    }
+    bgShapes.push({
+      type: 'poly',
+      dOrPoints: ptsToStr(outerBgPts),
+    });
+
+    const layerPieces = PENTA2_PIECES.filter((p) => p.layer === layer);
+    const steps = 14;
+    const seamHalfPx = 4.2; // matching wider parallel piece gap
+    for (const piece of layerPieces) {
+      const centerA = THREE.MathUtils.degToRad(piece.azimuthDeg);
+      const halfRad = getPenta2PieceHalfRad(piece.kind);
+      const rSeam = evalPenta2PieceRadius(piece.kind, halfRad) * scale;
+      const outerAngInset = Math.asin(Math.min(0.85, seamHalfPx / rSeam));
+      const rInner = piece.kind === 'corner' ? 18 : 21;
+      const innerAngInset = Math.asin(Math.min(0.85, seamHalfPx / rInner));
+
+      const outerPts: THREE.Vector2[] = [];
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const delta = -halfRad + outerAngInset + t * (halfRad * 2 - outerAngInset * 2);
+        const theta = centerA + delta;
+        const r = Math.max(rInner + 6, evalPenta2PieceRadius(piece.kind, delta) * scale - 5);
+        outerPts.push(toCapSvg(layer, r * Math.sin(theta), r * Math.cos(theta)));
+      }
+
+      const startInnerA = centerA - halfRad + innerAngInset;
+      const endInnerA = centerA + halfRad - innerAngInset;
+      const innerStart = toCapSvg(
+        layer,
+        rInner * Math.sin(startInnerA),
+        rInner * Math.cos(startInnerA),
+      );
+      const innerEnd = toCapSvg(
+        layer,
+        rInner * Math.sin(endInnerA),
+        rInner * Math.cos(endInnerA),
+      );
+
+      const polyPts = [innerStart, ...outerPts, innerEnd];
+      const pathD =
+        'M ' +
+        polyPts.map((pt) => `${pt.x.toFixed(2)} ${pt.y.toFixed(2)}`).join(' L ') +
+        ' Z';
+      stickers.push({
+        index: piece.capSticker,
+        points: ptsToStr(polyPts),
+        pathD,
+      });
+    }
+  };
+
+  buildCap('U');
+  buildCap('D');
+
+  // Middle row: L (18..23), F (6..11), R (12..17)
+  // Proportional column widths [Big Corner half, Small Edge, Big Corner half]
+  const colRatios = [0.36, 0.28, 0.36];
+  const cellGap = 9;
+  const cornerR = 6;
+
+  const sideFaces: { id: string; fx: number; rows: [number[], number[]] }[] = [
+    {
+      id: 'L',
+      fx: cx - faceW / 2 - gapX - faceW,
+      rows: [
+        [18, 19, 20],
+        [21, 22, 23],
+      ],
+    },
+    {
+      id: 'F',
+      fx: cx - faceW / 2,
+      rows: [
+        [6, 7, 8],
+        [9, 10, 11],
+      ],
+    },
+    {
+      id: 'R',
+      fx: cx + faceW / 2 + gapX,
+      rows: [
+        [12, 13, 14],
+        [15, 16, 17],
+      ],
+    },
+  ];
+
+  const rowH = faceH / 2;
+  for (const sf of sideFaces) {
+    bgShapes.push({
+      type: 'rect',
+      dOrPoints: '',
+      x: sf.fx - 4,
+      y: sideTopY - 4,
+      w: faceW + 8,
+      h: faceH + 8,
+      rx: 12,
+    });
+    labels.push({
+      text: sf.id,
+      x: sf.fx + faceW / 2,
+      y: sideTopY - 12,
+    });
+
+    for (let r = 0; r < 2; r++) {
+      let cursorX = sf.fx;
+      for (let c = 0; c < 3; c++) {
+        const colW = faceW * colRatios[c];
+        const x = cursorX + cellGap / 2;
+        const y = sideTopY + r * rowH + cellGap / 2;
+        const w = colW - cellGap;
+        const h = rowH - cellGap;
+        const verts = [
+          new THREE.Vector2(x, y),
+          new THREE.Vector2(x + w, y),
+          new THREE.Vector2(x + w, y + h),
+          new THREE.Vector2(x, y + h),
+        ];
+        stickers.push({
+          index: sf.rows[r][c],
+          points: ptsToStr(verts),
+          pathD: roundedPolyPathD(verts, cornerR),
+        });
+        cursorX += colW;
+      }
+    }
+  }
+
+  return {
+    viewBox: `0 0 ${width} ${height}`,
+    width,
+    height,
+    bgShapes,
+    stickers,
+    labels,
+  };
+}
+
 export const PuzzleNet2D = forwardRef<PuzzleNet2DHandle, PuzzleNet2DProps>(
   function PuzzleNet2D(
     {
       puzzleType,
       stickers,
       sq1State,
+      ivyParity = 0,
       onStickerClick,
       compact = false,
       lang = 'zh',
@@ -872,7 +1062,7 @@ export const PuzzleNet2D = forwardRef<PuzzleNet2DHandle, PuzzleNet2DProps>(
         case 'fisher':
           return null;
         case 'ivy':
-          return buildIvyNet();
+          return buildIvyNet(ivyParity);
         case 'pyraminx':
           return buildPyraminxNet();
         case 'fto':
@@ -883,8 +1073,10 @@ export const PuzzleNet2D = forwardRef<PuzzleNet2DHandle, PuzzleNet2DProps>(
           return buildMegaminxNet();
         case 'sq1':
           return buildSq1Net(effectiveSq1State);
+        case 'penta2':
+          return buildPenta2Net();
       }
-    }, [puzzleType, lang, effectiveSq1State]);
+    }, [puzzleType, lang, effectiveSq1State, ivyParity]);
 
     useImperativeHandle(ref, () => ({
       exportPng: async (resolution: number) => {

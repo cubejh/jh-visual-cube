@@ -7,6 +7,7 @@ import {
   Copy,
   Download,
   Eraser,
+  Film,
   LayoutGrid,
   Lightbulb,
   LightbulbOff,
@@ -18,6 +19,7 @@ import {
   Shuffle,
   Undo2,
 } from 'lucide-react';
+import { GifExportModal } from './components/GifExportModal';
 import {
   PuzzleNet2D,
   PuzzleNet2DHandle,
@@ -39,9 +41,11 @@ import {
   applyTurnMoveToFisherPoses,
   applyTurnMoveToStickers,
   createInitialFisherPoses,
+  doesIvyMoveFlipParity,
   generateScrambleMoves,
   getQuickTurnGroups,
   parseAlgorithm,
+  resolveIvyMoveForParity,
   TurnMoveGroup,
   TurnMoveSpec,
 } from './three/puzzleMoves';
@@ -56,6 +60,8 @@ import {
   CameraAngles,
   CameraPreset,
   FisherPiecePose,
+  GifExportOptions,
+  IvyParity,
   Lang,
   PuzzleType,
   Sq1State,
@@ -102,6 +108,7 @@ const PRESET_EN_LABELS: Record<string, string> = {
   shepherd: 'B&W Arrows',
   'centers-arrow': 'Center Arrows',
   'last-layer': 'Last Layer',
+  'corners-only': 'Corners Only',
 };
 
 const COLOR_EN_LABELS: Record<string, string> = {
@@ -143,8 +150,21 @@ export default function App() {
   });
 
   type UndoEntry =
-    | { kind: 'snapshot'; stickers: StickerState[]; fisherPoses?: FisherPiecePose[]; sq1State?: Sq1State }
-    | { kind: 'turn'; move: TurnMoveSpec; stickers: StickerState[]; fisherPoses?: FisherPiecePose[]; sq1State?: Sq1State };
+    | {
+        kind: 'snapshot';
+        stickers: StickerState[];
+        fisherPoses?: FisherPiecePose[];
+        sq1State?: Sq1State;
+        ivyParity?: IvyParity;
+      }
+    | {
+        kind: 'turn';
+        move: TurnMoveSpec;
+        stickers: StickerState[];
+        fisherPoses?: FisherPiecePose[];
+        sq1State?: Sq1State;
+        ivyParity?: IvyParity;
+      };
 
   const [undoStacks, setUndoStacks] = useState<
     Record<PuzzleType, UndoEntry[]>
@@ -165,6 +185,9 @@ export default function App() {
   );
   const sq1StateRef = useRef<Sq1State>(sq1State);
   const prevSq1StateRef = useRef<Sq1State>(sq1State);
+  const [ivyParity, setIvyParity] = useState<IvyParity>(0);
+  const ivyParityRef = useRef<IvyParity>(0);
+  const prevIvyParityRef = useRef<IvyParity>(0);
   const pendingUndoTurnsRef = useRef<number>(0);
   const pendingUndoPuzzleRef = useRef<PuzzleType | null>(null);
   const undoStacksRef = useRef(undoStacks);
@@ -196,6 +219,7 @@ export default function App() {
   );
   const [miniNetOpen, setMiniNetOpen] = useState<boolean>(false);
   const [textModalOpen, setTextModalOpen] = useState<boolean>(false);
+  const [gifModalOpen, setGifModalOpen] = useState<boolean>(false);
   const [presetMenuOpen, setPresetMenuOpen] = useState<boolean>(false);
   const [algInput, setAlgInput] = useState<string>('');
   const [exportRes, setExportRes] = useState<number>(2048);
@@ -251,6 +275,12 @@ export default function App() {
     setSq1State(next);
   }, []);
 
+  const handleIvyParityChange = useCallback((next: IvyParity) => {
+    prevIvyParityRef.current = ivyParityRef.current;
+    ivyParityRef.current = next;
+    setIvyParity(next);
+  }, []);
+
   const toggleSidebar = useCallback((forceCollapsed?: boolean) => {
     setSidebarCollapsed((prev) => {
       const next = typeof forceCollapsed === 'boolean' ? forceCollapsed : !prev;
@@ -278,9 +308,12 @@ export default function App() {
       next: StickerState[],
       nextFisherPoses?: FisherPiecePose[],
       nextSq1State?: Sq1State,
+      nextIvyParity?: IvyParity,
     ) => {
       const currentFisher = targetPuzzle === 'fisher' ? fisherPoses : undefined;
       const currentSq1 = targetPuzzle === 'sq1' ? sq1StateRef.current : undefined;
+      const currentIvyParity =
+        targetPuzzle === 'ivy' ? ivyParityRef.current : undefined;
       setPuzzleStickers((prev) => {
         const current = prev[targetPuzzle];
         setUndoStacks((u) => ({
@@ -292,6 +325,7 @@ export default function App() {
               stickers: current,
               fisherPoses: currentFisher,
               sq1State: currentSq1,
+              ivyParity: currentIvyParity,
             },
           ],
         }));
@@ -307,6 +341,11 @@ export default function App() {
         prevSq1StateRef.current = sq1StateRef.current;
         sq1StateRef.current = nextSq1State;
         setSq1State(nextSq1State);
+      }
+      if (targetPuzzle === 'ivy' && nextIvyParity !== undefined) {
+        prevIvyParityRef.current = ivyParityRef.current;
+        ivyParityRef.current = nextIvyParity;
+        setIvyParity(nextIvyParity);
       }
     },
     [fisherPoses],
@@ -353,6 +392,11 @@ export default function App() {
       prevSq1StateRef.current = sq1StateRef.current;
       sq1StateRef.current = entry.sq1State;
       setSq1State(entry.sq1State);
+    }
+    if (puzzleType === 'ivy' && entry.ivyParity !== undefined) {
+      prevIvyParityRef.current = ivyParityRef.current;
+      ivyParityRef.current = entry.ivyParity;
+      setIvyParity(entry.ivyParity);
     }
   }, [puzzleType, viewMode]);
 
@@ -462,6 +506,27 @@ export default function App() {
         return;
       }
 
+      if (puzzleType === 'ivy') {
+        const oldParity = doesIvyMoveFlipParity(move)
+          ? prevIvyParityRef.current
+          : ivyParityRef.current;
+        setPuzzleStickers((prev) => {
+          const current = prev[puzzleType];
+          const next = applyTurnMoveToStickers('ivy', current, move, oldParity);
+          if (!isUndoTurn) {
+            setUndoStacks((u) => ({
+              ...u,
+              [puzzleType]: [
+                ...u[puzzleType].slice(-29),
+                { kind: 'turn', move, stickers: current, ivyParity: oldParity },
+              ],
+            }));
+          }
+          return { ...prev, [puzzleType]: next };
+        });
+        return;
+      }
+
       setPuzzleStickers((prev) => {
         const current = prev[puzzleType];
         const next = applyTurnMoveToStickers(puzzleType, current, move);
@@ -507,6 +572,25 @@ export default function App() {
             nextP = applyTurnMoveToFisherPoses(nextP, m);
           }
           commitStickers(puzzleType, puzzleStickers[puzzleType], nextP);
+          return;
+        }
+        if (puzzleType === 'ivy') {
+          let nextParity: IvyParity = ivyParityRef.current;
+          let next = puzzleStickers[puzzleType];
+          for (const m of moves) {
+            const eff = resolveIvyMoveForParity(m, nextParity);
+            next = applyTurnMoveToStickers('ivy', next, eff, nextParity);
+            if (doesIvyMoveFlipParity(eff)) {
+              nextParity = nextParity === 0 ? 1 : 0;
+            }
+          }
+          commitStickers(
+            puzzleType,
+            next,
+            undefined,
+            undefined,
+            nextParity,
+          );
           return;
         }
         let next = puzzleStickers[puzzleType];
@@ -559,6 +643,7 @@ export default function App() {
       preset.buildStickers(),
       puzzleType === 'fisher' ? createInitialFisherPoses() : undefined,
       puzzleType === 'sq1' ? createSolvedSq1State() : undefined,
+      puzzleType === 'ivy' ? 0 : undefined,
     );
     setPresetMenuOpen(false);
   };
@@ -691,6 +776,26 @@ export default function App() {
     link.click();
     document.body.removeChild(link);
   };
+
+  const handleOpenGifModal = () => {
+    if (viewMode === 'net') {
+      setViewMode('3d');
+    }
+    setGifModalOpen(true);
+  };
+
+  const handleGenerateGif = useCallback(
+    async (moves: TurnMoveSpec[], options: GifExportOptions) => {
+      if (!viewport3DRef.current) {
+        await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      }
+      return (
+        (await viewport3DRef.current?.exportAlgorithmGif(moves, options)) ??
+        null
+      );
+    },
+    [],
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -841,6 +946,11 @@ export default function App() {
                   prevSq1StateRef.current = resetSq1;
                   sq1StateRef.current = resetSq1;
                   setSq1State(resetSq1);
+                }
+                if (puzzleType === 'ivy' || nextId === 'ivy') {
+                  prevIvyParityRef.current = 0;
+                  ivyParityRef.current = 0;
+                  setIvyParity(0);
                 }
                 setPuzzleType(nextId);
                 if (nextId === 'fisher' && viewMode === 'net') {
@@ -1038,6 +1148,24 @@ export default function App() {
             <span className="sm:hidden">{isZh ? '下載' : 'Save'}</span>
             <span className="hidden sm:inline">
               {isZh ? '匯出 PNG' : 'Export PNG'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenGifModal}
+            aria-label={isZh ? '匯出 GIF 動畫' : 'Export GIF'}
+            title={
+              isZh
+                ? '輸入轉動公式並匯出 GIF 動畫'
+                : 'Enter moves and export animated GIF'
+            }
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md bg-[#111317] hover:bg-white/10 border border-white/15 text-neutral-200 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+          >
+            <Film className="w-3.5 h-3.5 shrink-0" />
+            <span className="sm:hidden">GIF</span>
+            <span className="hidden sm:inline">
+              {isZh ? '匯出 GIF' : 'Export GIF'}
             </span>
           </button>
         </div>
@@ -1282,6 +1410,7 @@ export default function App() {
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') handleExecuteAlgorithm();
                       }}
+                      placeholder={isZh ? '輸入公式...' : 'Moves...'}
                       className="flex-1 min-w-0 px-2.5 py-1.5 rounded bg-[#111317] border border-white/15 focus:border-white/40 text-xs font-mono text-neutral-100 focus:outline-none"
                     />
                     <button
@@ -1291,6 +1420,19 @@ export default function App() {
                     >
                       <Play className="w-3 h-3 fill-current" />
                       {isZh ? '執行' : 'Run'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleOpenGifModal}
+                      title={
+                        isZh
+                          ? '依輸入轉動匯出 GIF 動畫'
+                          : 'Export moves as animated GIF'
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded bg-[#111317] hover:bg-white/10 border border-white/15 text-neutral-200 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer shrink-0"
+                    >
+                      <Film className="w-3 h-3" />
+                      GIF
                     </button>
                   </div>
                 </div>
@@ -1666,6 +1808,7 @@ export default function App() {
               puzzleType={puzzleType}
               stickers={activeStickers}
               sq1State={puzzleType === 'sq1' ? sq1State : undefined}
+              ivyParity={puzzleType === 'ivy' ? ivyParity : undefined}
               onStickerClick={handleStickerClick}
               lang={lang}
               puzzleOpacity={puzzleOpacity}
@@ -1677,6 +1820,7 @@ export default function App() {
               stickers={activeStickers}
               fisherPoses={puzzleType === 'fisher' ? fisherPoses : undefined}
               sq1State={puzzleType === 'sq1' ? sq1State : undefined}
+              ivyParity={puzzleType === 'ivy' ? ivyParity : undefined}
               toolMode={toolMode}
               dragPaintMode={dragPaintMode}
               lightIntensity={lightIntensityPct / 100}
@@ -1684,6 +1828,7 @@ export default function App() {
               onStickerClick={handleStickerClick}
               onTurnCommit={handleTurnCommit}
               onSq1StateChange={handleSq1StateChange}
+              onIvyParityChange={handleIvyParityChange}
               onCameraAnglesChange={setCameraAngles}
             />
           )}
@@ -1732,6 +1877,7 @@ export default function App() {
                         puzzleType={puzzleType}
                         stickers={activeStickers}
                         sq1State={puzzleType === 'sq1' ? sq1State : undefined}
+                        ivyParity={puzzleType === 'ivy' ? ivyParity : undefined}
                         onStickerClick={handleStickerClick}
                         puzzleOpacity={puzzleOpacity}
                       />
@@ -1771,6 +1917,17 @@ export default function App() {
           setTextModalOpen(false);
         }}
         onClose={() => setTextModalOpen(false)}
+      />
+
+      <GifExportModal
+        open={gifModalOpen}
+        lang={lang}
+        puzzleType={puzzleType}
+        definition={definition}
+        initialAlgorithm={algInput}
+        onAlgorithmChange={setAlgInput}
+        onGenerateGif={handleGenerateGif}
+        onClose={() => setGifModalOpen(false)}
       />
     </div>
   );

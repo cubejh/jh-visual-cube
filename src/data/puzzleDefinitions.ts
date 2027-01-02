@@ -8,6 +8,10 @@ import {
   buildSolvedSq1Stickers,
   SQ1_TOTAL_STICKERS,
 } from '../three/sq1Model';
+import {
+  buildSolvedPenta2Stickers,
+  PENTA2_TOTAL_STICKERS,
+} from '../three/penta2Model';
 
 export const GRAY_MASK_COLOR: PaletteColor = {
   id: 'gray',
@@ -37,6 +41,14 @@ export const PYRAMINX_PALETTE: PaletteColor[] = [
   { id: 'red', code: 'R', label: '紅 (L)', hex: '#E61C1C' },
   { id: 'blue', code: 'B', label: '藍 (R)', hex: '#0051BA' },
   { id: 'yellow', code: 'Y', label: '黃 (D)', hex: '#FFD500' },
+];
+
+export const PENTA2_PALETTE: PaletteColor[] = [
+  { id: 'yellow', code: 'Y', label: '黃 (U)', hex: '#FFD500' },
+  { id: 'green', code: 'G', label: '綠 (F)', hex: '#009E60' },
+  { id: 'red', code: 'R', label: '紅 (R)', hex: '#E61C1C' },
+  { id: 'blue', code: 'B', label: '藍 (L)', hex: '#0051BA' },
+  { id: 'white', code: 'W', label: '白 (D)', hex: '#F8FAFC' },
 ];
 
 export const FTO_PALETTE: PaletteColor[] = [
@@ -700,6 +712,66 @@ export const PUZZLE_DEFINITIONS: Record<PuzzleType, PuzzleDefinition> = {
       },
     ],
   },
+  penta2: {
+    id: 'penta2',
+    category: 'shape-mod',
+    name: '五軸二階',
+    shortName: '五軸二階',
+    englishName: '5-Axis 2×2',
+    stickerCount: PENTA2_TOTAL_STICKERS,
+    faces: [
+      { id: 'U', label: '頂面 U', defaultColorCode: 'Y', stickerCount: 6 },
+      { id: 'F', label: '前面 F', defaultColorCode: 'G', stickerCount: 6 },
+      { id: 'R', label: '右面 R', defaultColorCode: 'R', stickerCount: 6 },
+      { id: 'L', label: '左面 L', defaultColorCode: 'B', stickerCount: 6 },
+      { id: 'D', label: '底面 D', defaultColorCode: 'W', stickerCount: 6 },
+    ],
+    officialPalette: PENTA2_PALETTE,
+    presets: [
+      {
+        id: 'solved',
+        label: '還原狀態',
+        description: '標準聖手五軸二階五色配色',
+        buildStickers: () => buildSolvedPenta2Stickers(),
+      },
+      {
+        id: 'top-layer',
+        label: '頂層教學遮罩',
+        description: '高亮頂層（大角＋小邊）、下層遮罩灰',
+        buildStickers: () => {
+          const solved = buildSolvedPenta2Stickers();
+          const topSideIndices = new Set([6, 7, 8, 12, 13, 14, 18, 19, 20]);
+          return solved.map((st, idx) =>
+            idx < 6 || topSideIndices.has(idx)
+              ? st
+              : { color: GRAY_MASK_COLOR.hex, opacity: 1 },
+          );
+        },
+      },
+      {
+        id: 'corners-only',
+        label: '只看大角',
+        description: '僅保留六個大角配色、小邊遮罩灰',
+        buildStickers: () => {
+          const solved = buildSolvedPenta2Stickers();
+          const edgeStickers = new Set([
+            0, 2, 4, 7, 10, 13, 16, 19, 22, 24, 26, 28,
+          ]);
+          return solved.map((st, idx) =>
+            edgeStickers.has(idx)
+              ? { color: GRAY_MASK_COLOR.hex, opacity: 1 }
+              : st,
+          );
+        },
+      },
+      {
+        id: 'gray',
+        label: '全灰畫布',
+        description: '全部填滿中性遮罩灰',
+        buildStickers: () => makeAllGrayStickers(PENTA2_TOTAL_STICKERS),
+      },
+    ],
+  },
 };
 
 export const PUZZLE_ORDER: PuzzleType[] = [
@@ -720,6 +792,7 @@ export const PUZZLE_ORDER: PuzzleType[] = [
   'fisher',
   'arrow3x3',
   'dino',
+  'penta2',
 ];
 
 export const PUZZLE_GROUPS: {
@@ -735,7 +808,7 @@ export const PUZZLE_GROUPS: {
   {
     label: '其他異形',
     enLabel: 'Other Puzzles',
-    items: ['2x2x3', '3x3x2', 'ivy', 'fisher', 'arrow3x3', 'dino'],
+    items: ['2x2x3', '3x3x2', 'ivy', 'fisher', 'arrow3x3', 'dino', 'penta2'],
   },
 ];
 

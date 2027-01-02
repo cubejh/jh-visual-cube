@@ -2,14 +2,20 @@ import * as THREE from 'three';
 import {
   ArrowDirection,
   FisherPiecePose,
+  IvyParity,
   PuzzleType,
   StickerState,
 } from '../types/puzzle';
-import { getPuzzleStickerMeta, StickerGeoMeta } from './puzzleBuilder';
+import {
+  getIvyStickerMeta,
+  getPuzzleStickerMeta,
+  StickerGeoMeta,
+} from './puzzleBuilder';
 import {
   generateSq1ScrambleIds,
   SQ1_SLICE_AXIS,
 } from './sq1Model';
+import { PENTA2_SIDE_NORMALS } from './penta2Model';
 
 export interface TurnMoveSpec {
   id: string;
@@ -722,14 +728,29 @@ function buildSkewbMoves(): TurnMoveSpec[] {
   return moves;
 }
 
-function buildIvyMoves(): TurnMoveSpec[] {
-  const angle120 = (2 * Math.PI) / 3;
-  const corners: { id: string; vec: [number, number, number] }[] = [
+const IVY_CORNERS_BY_PARITY: Record<
+  IvyParity,
+  { id: string; vec: [number, number, number] }[]
+> = {
+  // Parity 0: active tetrahedral corners {UBR, UFL, DFR, DBL} (xyz = -1)
+  0: [
     { id: 'R', vec: [1, 1, -1] },   // UBR
     { id: 'L', vec: [-1, 1, 1] },   // UFL
     { id: 'D', vec: [1, -1, 1] },   // DFR
     { id: 'B', vec: [-1, -1, -1] }, // DBL
-  ];
+  ],
+  // Parity 1 (after any 90° whole-cube rotation): active corners {UFR, DFL, DBR, UBL} (xyz = +1)
+  1: [
+    { id: 'R', vec: [1, 1, 1] },    // UFR
+    { id: 'L', vec: [-1, -1, 1] },  // DFL
+    { id: 'D', vec: [1, -1, -1] },  // DBR
+    { id: 'B', vec: [-1, 1, -1] },  // UBL
+  ],
+};
+
+function buildIvyMovesForParity(parity: IvyParity): TurnMoveSpec[] {
+  const angle120 = (2 * Math.PI) / 3;
+  const corners = IVY_CORNERS_BY_PARITY[parity];
   const moves: TurnMoveSpec[] = [];
   // Ivy Cube is a 4-axis tetrahedral corner-turning puzzle (R, L, D, B).
   // Each 120° turn isolates strictly 6 stickers: 3 corner wings (dot ≈ +1.39) + 3 adjacent leaves (dot ≈ +0.68),
@@ -760,9 +781,44 @@ function buildIvyMoves(): TurnMoveSpec[] {
       axisKey: c.id,
     });
   }
-  // Tetrahedral corner symmetry preserves 180° X/Y/Z (x2, y2, z2)
-  appendWholeCubeXYZ(moves, Math.PI, Math.PI, Math.PI);
+  // Full cubic rotations (x, x', x2, y, y', y2, z, z', z2); 90° rotations flip tetrahedral parity 0 <-> 1
+  appendWholeCubeXYZ(moves, -Math.PI / 2, -Math.PI / 2, -Math.PI / 2);
   return moves;
+}
+
+const ivyMovesByParityCache: Partial<Record<IvyParity, TurnMoveSpec[]>> = {};
+
+export function getIvyMovesForParity(parity: IvyParity): TurnMoveSpec[] {
+  let cached = ivyMovesByParityCache[parity];
+  if (!cached) {
+    cached = buildIvyMovesForParity(parity);
+    ivyMovesByParityCache[parity] = cached;
+  }
+  return cached;
+}
+
+export function doesIvyMoveFlipParity(move: TurnMoveSpec): boolean {
+  return Boolean(move.isRotation) && Math.abs(Math.abs(move.angle) - Math.PI / 2) < 1e-3;
+}
+
+export function resolveIvyMoveForParity(
+  move: TurnMoveSpec,
+  parity: IvyParity,
+): TurnMoveSpec {
+  if (move.isRotation) return move;
+  const parityMoves = getIvyMovesForParity(parity);
+  const baseId = move.id.replace(/'$/, '');
+  const matched = parityMoves.find((m) => m.id === baseId);
+  if (!matched) return move;
+  if (matched.axis.distanceToSquared(move.axis) < 1e-6) return move;
+  return {
+    ...move,
+    axis: matched.axis,
+  };
+}
+
+function buildIvyMoves(): TurnMoveSpec[] {
+  return getIvyMovesForParity(0);
 }
 
 function buildDinoMoves(): TurnMoveSpec[] {
@@ -1430,8 +1486,152 @@ export function getPuzzleMoves(puzzleType: PuzzleType): TurnMoveSpec[] {
     case 'sq1':
       moves = buildSq1Moves();
       break;
+    case 'penta2':
+      moves = buildPenta2Moves();
+      break;
   }
   moveCache.set(puzzleType, moves);
+  return moves;
+}
+
+function buildPenta2Moves(): TurnMoveSpec[] {
+  const moves: TurnMoveSpec[] = [];
+  const deg120 = (2 * Math.PI) / 3;
+
+  // 2 Triangular base axes (non-shapeshifting 120° turns: Corners -> Corners, Edges -> Edges)
+  moves.push(
+    {
+      id: 'U',
+      label: 'U',
+      axis: AXIS_Y,
+      pivot: ORIGIN,
+      angle: -deg120,
+      minDot: 0.05,
+      maxDot: 10,
+      quickButton: true,
+      axisKey: 'P2-U',
+    },
+    {
+      id: "U'",
+      label: "U'",
+      axis: AXIS_Y,
+      pivot: ORIGIN,
+      angle: deg120,
+      minDot: 0.05,
+      maxDot: 10,
+      quickButton: true,
+      axisKey: 'P2-U',
+    },
+    {
+      id: 'U2',
+      label: 'U2',
+      axis: AXIS_Y,
+      pivot: ORIGIN,
+      angle: deg120,
+      minDot: 0.05,
+      maxDot: 10,
+      quickButton: false,
+      axisKey: 'P2-U',
+    },
+    {
+      id: 'D',
+      label: 'D',
+      axis: AXIS_Y,
+      pivot: ORIGIN,
+      angle: deg120,
+      minDot: -10,
+      maxDot: -0.05,
+      quickButton: true,
+      axisKey: 'P2-D',
+    },
+    {
+      id: "D'",
+      label: "D'",
+      axis: AXIS_Y,
+      pivot: ORIGIN,
+      angle: -deg120,
+      minDot: -10,
+      maxDot: -0.05,
+      quickButton: true,
+      axisKey: 'P2-D',
+    },
+    {
+      id: 'D2',
+      label: 'D2',
+      axis: AXIS_Y,
+      pivot: ORIGIN,
+      angle: -deg120,
+      minDot: -10,
+      maxDot: -0.05,
+      quickButton: false,
+      axisKey: 'P2-D',
+    },
+  );
+
+  // 3 Lateral side face axes (F2, R2, L2: 180° half-turns preserving Big Corners & Small Edges)
+  const sideSpecs: { id: string; axis: THREE.Vector3; axisKey: string; quick: boolean }[] = [
+    { id: 'F2', axis: PENTA2_SIDE_NORMALS.F.clone(), axisKey: 'P2-F', quick: true },
+    { id: 'R2', axis: PENTA2_SIDE_NORMALS.R.clone(), axisKey: 'P2-R', quick: true },
+    { id: 'L2', axis: PENTA2_SIDE_NORMALS.L.clone(), axisKey: 'P2-L', quick: true },
+    // Opposite beak-half 180° turns (same 3 cut planes, available in notation & swipe)
+    { id: 'B2', axis: PENTA2_SIDE_NORMALS.F.clone().negate(), axisKey: 'P2-F', quick: false },
+    { id: 'FL2', axis: PENTA2_SIDE_NORMALS.R.clone().negate(), axisKey: 'P2-R', quick: false },
+    { id: 'FR2', axis: PENTA2_SIDE_NORMALS.L.clone().negate(), axisKey: 'P2-L', quick: false },
+  ];
+  for (const s of sideSpecs) {
+    moves.push({
+      id: s.id,
+      label: s.id,
+      axis: s.axis,
+      pivot: ORIGIN,
+      angle: Math.PI,
+      minDot: 0.05,
+      maxDot: 10,
+      quickButton: s.quick,
+      axisKey: s.axisKey,
+    });
+  }
+
+  // Whole-puzzle D3 prism symmetry rotations: y (-120°), y' (+120°), z2 (180° around F/+Z)
+  moves.push(
+    {
+      id: 'y',
+      label: 'y',
+      axis: AXIS_Y,
+      pivot: ORIGIN,
+      angle: -deg120,
+      minDot: -10,
+      maxDot: 10,
+      quickButton: true,
+      isRotation: true,
+      axisKey: 'ROT-y',
+    },
+    {
+      id: "y'",
+      label: "y'",
+      axis: AXIS_Y,
+      pivot: ORIGIN,
+      angle: deg120,
+      minDot: -10,
+      maxDot: 10,
+      quickButton: true,
+      isRotation: true,
+      axisKey: 'ROT-y',
+    },
+    {
+      id: 'z2',
+      label: 'z2',
+      axis: AXIS_Z,
+      pivot: ORIGIN,
+      angle: Math.PI,
+      minDot: -10,
+      maxDot: 10,
+      quickButton: true,
+      isRotation: true,
+      axisKey: 'ROT-z',
+    },
+  );
+
   return moves;
 }
 
@@ -1721,7 +1921,9 @@ export function getQuickTurnGroups(puzzleType: PuzzleType): {
         if (g) primaryGroups.push(g);
       }
       rotGroups = compact([
-        makeGroup('rot', 3, [{ id: 'x2' }, { id: 'y2' }, { id: 'z2' }]),
+        makeGroup('x', 3, [{ id: 'x' }, { id: "x'" }, { id: 'x2' }]),
+        makeGroup('y', 3, [{ id: 'y' }, { id: "y'" }, { id: 'y2' }]),
+        makeGroup('z', 3, [{ id: 'z' }, { id: "z'" }, { id: 'z2' }]),
       ]);
       break;
     }
@@ -1774,6 +1976,24 @@ export function getQuickTurnGroups(puzzleType: PuzzleType): {
       if (sGroup) extraGroups.push(sGroup);
       // No cube rotations for SQ1 per WCA standard
       rotGroups = [];
+      break;
+    }
+
+    case 'penta2': {
+      primaryGroups.push(
+        ...compact([
+          makeGroup('U', 2, [{ id: 'U' }, { id: "U'" }]),
+          makeGroup('D', 2, [{ id: 'D' }, { id: "D'" }]),
+        ]),
+      );
+      extraGroups.push(
+        ...compact([
+          makeGroup('side180', 3, [{ id: 'F2' }, { id: 'R2' }, { id: 'L2' }]),
+        ]),
+      );
+      rotGroups = compact([
+        makeGroup('rot', 3, [{ id: 'y' }, { id: "y'" }, { id: 'z2' }]),
+      ]);
       break;
     }
   }
@@ -1908,27 +2128,49 @@ export function applyTurnMoveToStickers(
   puzzleType: PuzzleType,
   stickers: StickerState[],
   move: TurnMoveSpec,
+  ivyParity: IvyParity = 0,
 ): StickerState[] {
-  // Fisher Cube tracks physical 3D piece orientation via FisherPiecePose[] directly
-  if (puzzleType === 'fisher') {
+  // Shapeshifting piece-tracked puzzles store physical piece transforms directly
+  if (puzzleType === 'fisher' || puzzleType === 'sq1') {
     return stickers;
   }
 
-  const allMeta = getPuzzleStickerMeta(puzzleType);
-  const q = new THREE.Quaternion().setFromAxisAngle(move.axis, move.angle);
+  const effectiveMove =
+    puzzleType === 'ivy' ? resolveIvyMoveForParity(move, ivyParity) : move;
+  const srcMeta =
+    puzzleType === 'ivy'
+      ? getIvyStickerMeta(ivyParity)
+      : getPuzzleStickerMeta(puzzleType);
+  const nextIvyParity: IvyParity =
+    puzzleType === 'ivy' && doesIvyMoveFlipParity(effectiveMove)
+      ? ivyParity === 0
+        ? 1
+        : 0
+      : ivyParity;
+  const dstMetaList =
+    puzzleType === 'ivy' ? getIvyStickerMeta(nextIvyParity) : srcMeta;
+
+  const q = new THREE.Quaternion().setFromAxisAngle(
+    effectiveMove.axis,
+    effectiveMove.angle,
+  );
   const next = stickers.map((s) => ({ ...s }));
 
-  for (let i = 0; i < allMeta.length; i++) {
-    const m = allMeta[i];
-    if (!isInMoveSlice(m.center, move)) continue;
+  for (let i = 0; i < srcMeta.length; i++) {
+    const m = srcMeta[i];
+    if (!isInMoveSlice(m.center, effectiveMove)) continue;
 
-    const rotPos = m.center.clone().sub(move.pivot).applyQuaternion(q).add(move.pivot);
+    const rotPos = m.center
+      .clone()
+      .sub(effectiveMove.pivot)
+      .applyQuaternion(q)
+      .add(effectiveMove.pivot);
     const rotNorm = m.normal.clone().applyQuaternion(q);
 
     let bestJ = i;
     let bestDist = Infinity;
-    for (let j = 0; j < allMeta.length; j++) {
-      const target = allMeta[j];
+    for (let j = 0; j < dstMetaList.length; j++) {
+      const target = dstMetaList[j];
       if (rotNorm.dot(target.normal) < 0.92) continue;
       const dist = rotPos.distanceToSquared(target.center);
       if (dist < bestDist) {
@@ -1946,7 +2188,7 @@ export function applyTurnMoveToStickers(
       const newVec = oldVec.clone().applyQuaternion(q);
       let bestArrow: ArrowDirection = src.arrow;
       let bestDot = -2;
-      const dstMeta = allMeta[bestJ];
+      const dstMeta = dstMetaList[bestJ];
       for (const candidate of [0, 1, 2, 3] as ArrowDirection[]) {
         const dVec = getArrowWorldVector(dstMeta, candidate);
         const dot = newVec.dot(dVec);
@@ -1973,8 +2215,12 @@ export function findSwipeTurnMove(
   stickerIndex: number,
   dragWorldDir: THREE.Vector3,
   hitNormal: THREE.Vector3,
+  ivyParity: IvyParity = 0,
 ): TurnMoveSpec | null {
-  const allMeta = getPuzzleStickerMeta(puzzleType);
+  const allMeta =
+    puzzleType === 'ivy'
+      ? getIvyStickerMeta(ivyParity)
+      : getPuzzleStickerMeta(puzzleType);
   const meta = allMeta[stickerIndex];
   if (!meta) return null;
 
@@ -1983,7 +2229,11 @@ export function findSwipeTurnMove(
     .normalize();
   if (desiredAxis.lengthSq() < 0.01) return null;
 
-  const allMoves = getPuzzleMoves(puzzleType).filter((m) => !m.isRotation);
+  const allMoves = (
+    puzzleType === 'ivy'
+      ? getIvyMovesForParity(ivyParity)
+      : getPuzzleMoves(puzzleType)
+  ).filter((m) => !m.isRotation);
   let bestMove: TurnMoveSpec | null = null;
   let bestScore = -1;
 
@@ -1996,17 +2246,26 @@ export function findSwipeTurnMove(
 
     const rel = meta.center.clone().sub(m.pivot);
     const tangent = new THREE.Vector3().crossVectors(m.axis, rel);
+    if (tangent.lengthSq() < 1e-5) continue;
     const signFactor = m.angle >= 0 ? 1 : -1;
-    const motionAlign = tangent.clone().multiplyScalar(signFactor).normalize().dot(dragWorldDir);
+    const isHalfTurn = Math.abs(Math.abs(m.angle) - Math.PI) < 1e-3;
+    const signedAlign = tangent
+      .clone()
+      .multiplyScalar(signFactor)
+      .normalize()
+      .dot(dragWorldDir);
+    const motionAlign = isHalfTurn ? Math.abs(signedAlign) : signedAlign;
     if (motionAlign <= 0.15) continue;
 
     const sliceSpan = m.maxDot - m.minDot;
     const specificityBonus = sliceSpan < 1.2 ? 0.18 : sliceSpan < 9 ? 0.08 : 0;
+    const quickBonus = m.quickButton ? 0.04 : 0;
 
-    const score = axisAlign * 0.65 + motionAlign * 0.35 + specificityBonus;
+    const score = axisAlign * 0.65 + motionAlign * 0.35 + specificityBonus + quickBonus;
     if (score > bestScore) {
       bestScore = score;
-      bestMove = m;
+      bestMove =
+        isHalfTurn && signedAlign < 0 ? { ...m, angle: -m.angle } : m;
     }
   }
 
@@ -2146,6 +2405,7 @@ export function generateScrambleMoves(puzzleType: PuzzleType): TurnMoveSpec[] {
     megaminx: 28,
     arrow3x3: 20,
     sq1: 24,
+    penta2: 16,
   };
   const targetLen = lengthMap[puzzleType] ?? 18;
   const seq: TurnMoveSpec[] = [];

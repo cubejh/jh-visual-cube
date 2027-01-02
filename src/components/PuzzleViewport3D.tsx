@@ -7,7 +7,10 @@ import React, {
 } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { GIFEncoder, applyPalette, quantize } from 'gifenc';
+import { PUZZLE_DEFINITIONS } from '../data/puzzleDefinitions';
 import {
+  applyIvyParityToBuilt,
   applyLightingModeToBuiltPuzzle,
   applyPuzzleOpacityToBuiltPuzzle,
   applySq1StateToBuilt,
@@ -20,10 +23,12 @@ import {
   applyTurnMoveToFisherPoses,
   applyTurnMoveToStickers,
   createInitialFisherPoses,
+  doesIvyMoveFlipParity,
   findFisherSwipeTurnMove,
   findSwipeTurnMove,
   getPuzzleMoves,
   isFisherPoseInMoveSlice,
+  resolveIvyMoveForParity,
   TurnMoveSpec,
 } from '../three/puzzleMoves';
 import {
@@ -36,6 +41,8 @@ import {
   CameraAngles,
   CameraPreset,
   FisherPiecePose,
+  GifExportOptions,
+  IvyParity,
   PuzzleType,
   Sq1State,
   StickerState,
@@ -44,6 +51,10 @@ import {
 
 export interface PuzzleViewport3DHandle {
   exportPng: (resolution: number) => string | null;
+  exportAlgorithmGif: (
+    moves: TurnMoveSpec[],
+    options: GifExportOptions,
+  ) => Promise<Blob | null>;
   setCameraPreset: (preset: CameraPreset) => void;
   setCameraAngles: (angles: CameraAngles) => void;
   enqueueTurn: (move: TurnMoveSpec, durationMs?: number) => void;
@@ -55,6 +66,7 @@ interface PuzzleViewport3DProps {
   stickers: StickerState[];
   fisherPoses?: FisherPiecePose[];
   sq1State?: Sq1State;
+  ivyParity?: IvyParity;
   toolMode: ToolMode;
   dragPaintMode: boolean;
   lightIntensity?: number;
@@ -63,6 +75,7 @@ interface PuzzleViewport3DProps {
   onTurnCommit: (move: TurnMoveSpec) => void;
   onSq1StateChange?: (nextState: Sq1State) => void;
   onSq1SliceBlocked?: () => void;
+  onIvyParityChange?: (nextParity: IvyParity) => void;
   onHoverSticker?: (info: { index: number; faceId: string } | null) => void;
   onCameraAnglesChange?: (angles: CameraAngles) => void;
 }
@@ -132,6 +145,7 @@ export const PuzzleViewport3D = forwardRef<
     stickers,
     fisherPoses,
     sq1State,
+    ivyParity,
     toolMode,
     dragPaintMode,
     lightIntensity = 0,
@@ -140,6 +154,7 @@ export const PuzzleViewport3D = forwardRef<
     onTurnCommit,
     onSq1StateChange,
     onSq1SliceBlocked,
+    onIvyParityChange,
     onHoverSticker,
     onCameraAnglesChange,
   },
@@ -153,6 +168,7 @@ export const PuzzleViewport3D = forwardRef<
   const onTurnCommitRef = useRef(onTurnCommit);
   const onSq1StateChangeRef = useRef(onSq1StateChange);
   const onSq1SliceBlockedRef = useRef(onSq1SliceBlocked);
+  const onIvyParityChangeRef = useRef(onIvyParityChange);
   const onHoverStickerRef = useRef(onHoverSticker);
   const lightIntensityRef = useRef(lightIntensity);
   lightIntensityRef.current = lightIntensity;
@@ -165,6 +181,7 @@ export const PuzzleViewport3D = forwardRef<
     fisherPoses ?? createInitialFisherPoses(),
   );
   const sq1StateRef = useRef<Sq1State>(sq1State ?? createSolvedSq1State());
+  const ivyParityRef = useRef<IvyParity>(ivyParity ?? 0);
   const toolModeRef = useRef(toolMode);
   const puzzleTypeRef = useRef(puzzleType);
   const prevPuzzleTypeRef = useRef(puzzleType);
@@ -173,12 +190,14 @@ export const PuzzleViewport3D = forwardRef<
   onTurnCommitRef.current = onTurnCommit;
   onSq1StateChangeRef.current = onSq1StateChange;
   onSq1SliceBlockedRef.current = onSq1SliceBlocked;
+  onIvyParityChangeRef.current = onIvyParityChange;
   onHoverStickerRef.current = onHoverSticker;
   onCameraAnglesChangeRef.current = onCameraAnglesChange;
   dragPaintModeRef.current = dragPaintMode;
   stickersRef.current = stickers;
   if (fisherPoses) fisherPosesRef.current = fisherPoses;
   if (sq1State) sq1StateRef.current = sq1State;
+  if (ivyParity !== undefined) ivyParityRef.current = ivyParity;
   toolModeRef.current = toolMode;
   puzzleTypeRef.current = puzzleType;
 
@@ -187,6 +206,7 @@ export const PuzzleViewport3D = forwardRef<
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
     puzzleRoot: THREE.Group;
+    turnPivot: THREE.Group;
     builtPuzzle: BuiltPuzzle | null;
     requestRender: () => void;
     setCameraGoal: (preset: CameraPreset, immediate?: boolean) => void;
@@ -195,6 +215,8 @@ export const PuzzleViewport3D = forwardRef<
     clearTurnQueue: () => void;
     syncFisherPoses: (poses: FisherPiecePose[]) => void;
     syncSq1State: (state: Sq1State) => void;
+    syncIvyParity: (parity: IvyParity) => void;
+    applyFisherPosesToBuilt: (poses: FisherPiecePose[]) => void;
     hoveredMesh: THREE.Mesh | null;
     isSoftwareGl: boolean;
     applyLighting: (intensity: number) => void;
@@ -248,6 +270,381 @@ export const PuzzleViewport3D = forwardRef<
 
       eng.requestRender();
       return dataUrl;
+    },
+    exportAlgorithmGif: async (
+      moves: TurnMoveSpec[],
+      options: GifExportOptions,
+    ) => {
+      const eng = engineRef.current;
+      const container = mountRef.current;
+      if (!eng || !container || !eng.builtPuzzle || moves.length === 0) {
+        return null;
+      }
+
+      const { renderer, scene, camera, turnPivot, builtPuzzle: built, hoveredMesh } = eng;
+      const pType = puzzleTypeRef.current;
+      const res = Math.max(160, Math.min(800, Math.round(options.resolution)));
+      const fps = Math.max(8, Math.min(30, Math.round(options.fps)));
+
+      eng.clearTurnQueue();
+
+      // Snapshot live puzzle state so export never alters the user's workspace
+      const savedStickers = stickersRef.current.map((s) => ({ ...s }));
+      const savedFisher = fisherPosesRef.current.map((p) => ({
+        ...p,
+        quat: [...p.quat] as [number, number, number, number],
+      }));
+      const savedSq1: Sq1State = {
+        u: [...sq1StateRef.current.u],
+        d: [...sq1StateRef.current.d],
+        eqFlipped: sq1StateRef.current.eqFlipped,
+      };
+      const savedIvyParity: IvyParity = ivyParityRef.current;
+
+      let prevEmissiveHex: number | null = null;
+      if (hoveredMesh) {
+        const mat = hoveredMesh.material as THREE.MeshPhysicalMaterial;
+        if (mat.emissive) {
+          prevEmissiveHex = mat.emissive.getHex();
+          mat.emissive.setHex(0x000000);
+        }
+      }
+
+      const prevW = container.clientWidth || 800;
+      const prevH = container.clientHeight || 600;
+      const prevPr = renderer.getPixelRatio();
+
+      const offCanvas = document.createElement('canvas');
+      offCanvas.width = res;
+      offCanvas.height = res;
+      const ctx = offCanvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return null;
+
+      let tempStickers = options.startFromSolved
+        ? PUZZLE_DEFINITIONS[pType].presets[0].buildStickers()
+        : savedStickers.map((s) => ({ ...s }));
+      let tempFisher = options.startFromSolved
+        ? createInitialFisherPoses()
+        : savedFisher.map((p) => ({
+            ...p,
+            quat: [...p.quat] as [number, number, number, number],
+          }));
+      let tempSq1: Sq1State = options.startFromSolved
+        ? createSolvedSq1State()
+        : {
+            u: [...savedSq1.u],
+            d: [...savedSq1.d],
+            eqFlipped: savedSq1.eqFlipped,
+          };
+      let tempIvyParity: IvyParity = options.startFromSolved ? 0 : savedIvyParity;
+
+      const syncTempToBuilt = () => {
+        if (pType === 'sq1' && built.sq1PieceGroups) {
+          applySq1StateToBuilt(built.sq1PieceGroups, tempSq1);
+        } else if (pType === 'fisher' && built.fisherPieceGroups) {
+          eng.applyFisherPosesToBuilt(tempFisher);
+          for (let i = 0; i < built.stickerMeshes.length; i++) {
+            if (tempStickers[i]) {
+              applyStickerStateToMesh(
+                built.stickerMeshes[i],
+                tempStickers[i],
+                puzzleOpacityRef.current,
+              );
+            }
+          }
+        } else if (pType === 'ivy' && built.ivyParityVariants) {
+          applyIvyParityToBuilt(
+            built,
+            tempIvyParity,
+            tempStickers,
+            puzzleOpacityRef.current,
+          );
+        } else {
+          for (let i = 0; i < built.stickerMeshes.length; i++) {
+            if (tempStickers[i]) {
+              applyStickerStateToMesh(
+                built.stickerMeshes[i],
+                tempStickers[i],
+                puzzleOpacityRef.current,
+              );
+            }
+          }
+        }
+      };
+
+      const isTransparent = options.background === 'transparent';
+      const bgHex = options.background === 'light' ? 0xe5e7eb : 0x121417;
+      const bgCss = options.background === 'light' ? '#e5e7eb' : '#121417';
+
+      const gif = GIFEncoder();
+
+      const captureFrame = (delayMs: number) => {
+        renderer.clear();
+        renderer.render(scene, camera);
+
+        if (isTransparent) {
+          ctx.clearRect(0, 0, res, res);
+        } else {
+          ctx.fillStyle = bgCss;
+          ctx.fillRect(0, 0, res, res);
+        }
+        ctx.drawImage(renderer.domElement, 0, 0, res, res);
+        const rgba = ctx.getImageData(0, 0, res, res).data;
+
+        if (isTransparent) {
+          // Clean 1-bit alpha cutoff to prevent dark haloing on transparent GIF edges
+          for (let i = 0; i < rgba.length; i += 4) {
+            if (rgba[i + 3] < 128) {
+              rgba[i] = 0;
+              rgba[i + 1] = 0;
+              rgba[i + 2] = 0;
+              rgba[i + 3] = 0;
+            } else {
+              rgba[i + 3] = 255;
+            }
+          }
+          const palette = quantize(rgba, 256, {
+            format: 'rgba4444',
+            oneBitAlpha: true,
+          });
+          const index = applyPalette(rgba, palette, 'rgba4444');
+          const transparentIndex = palette.findIndex((c) => c[3] === 0);
+          gif.writeFrame(index, res, res, {
+            palette,
+            delay: Math.max(20, Math.round(delayMs)),
+            repeat: 0,
+            transparent: transparentIndex >= 0,
+            transparentIndex: transparentIndex >= 0 ? transparentIndex : 0,
+            dispose: 2,
+          });
+        } else {
+          const palette = quantize(rgba, 256, { format: 'rgb565' });
+          const index = applyPalette(rgba, palette, 'rgb565');
+          gif.writeFrame(index, res, res, {
+            palette,
+            delay: Math.max(20, Math.round(delayMs)),
+            repeat: 0,
+            dispose: 1,
+          });
+        }
+      };
+
+      try {
+        renderer.setPixelRatio(1);
+        renderer.setSize(res, res, false);
+        camera.fov = BASE_CAMERA_FOV;
+        camera.aspect = 1;
+        camera.updateProjectionMatrix();
+        renderer.setClearColor(isTransparent ? 0x000000 : bgHex, isTransparent ? 0 : 1);
+
+        syncTempToBuilt();
+        options.onProgress?.(0.02);
+        captureFrame(Math.max(40, options.pauseStartMs));
+
+        const stepsPerMove = Math.max(
+          2,
+          Math.round((options.moveDurationMs / 1000) * fps),
+        );
+        const stepDelay = Math.max(20, Math.round(options.moveDurationMs / stepsPerMove));
+
+        for (let mIdx = 0; mIdx < moves.length; mIdx++) {
+          const rawMove = moves[mIdx];
+          if (pType === 'sq1' && rawMove.id === '/' && !canSliceSq1(tempSq1)) {
+            continue;
+          }
+
+          const effMove =
+            pType === 'ivy'
+              ? resolveIvyMoveForParity(rawMove, tempIvyParity)
+              : rawMove;
+
+          turnPivot.position.copy(effMove.pivot);
+          turnPivot.quaternion.identity();
+          turnPivot.updateMatrixWorld(true);
+
+          const slicePieces: MovablePiece[] = [];
+          const fisherGroups: THREE.Group[] = [];
+          const sq1Groups: THREE.Group[] = [];
+          const ivyStartParity = tempIvyParity;
+
+          if (pType === 'sq1' && built.sq1PieceGroups) {
+            const byId = new Map<number, THREE.Group>();
+            for (const gRef of built.sq1PieceGroups) byId.set(gRef.pieceId, gRef.group);
+            const ids = new Set<number>();
+            if (effMove.id === '/') {
+              for (let k = 0; k < 6; k++) {
+                ids.add(tempSq1.u[k]);
+                ids.add(tempSq1.d[k]);
+              }
+              ids.add(SQ1_EQ_RIGHT_INDEX);
+            } else if (effMove.axisKey === 'SQ1_U') {
+              for (const pid of tempSq1.u) ids.add(pid);
+            } else if (effMove.axisKey === 'SQ1_D') {
+              for (const pid of tempSq1.d) ids.add(pid);
+            }
+            for (const pid of ids) {
+              const grp = byId.get(pid);
+              if (grp) {
+                turnPivot.attach(grp);
+                sq1Groups.push(grp);
+              }
+            }
+          } else if (pType === 'fisher' && built.fisherPieceGroups) {
+            for (let i = 0; i < built.fisherPieceGroups.length; i++) {
+              const pose = tempFisher[i];
+              const grp = built.fisherPieceGroups[i].group;
+              if (pose && isFisherPoseInMoveSlice(pose, effMove)) {
+                turnPivot.attach(grp);
+                fisherGroups.push(grp);
+              }
+            }
+          } else {
+            for (const p of built.movablePieces) {
+              _relVec3.copy(p.center).sub(effMove.pivot);
+              const d = _relVec3.dot(effMove.axis);
+              if (d >= effMove.minDot && d <= effMove.maxDot) {
+                turnPivot.attach(p.mesh);
+                slicePieces.push(p);
+              }
+            }
+          }
+
+          for (let s = 1; s <= stepsPerMove; s++) {
+            const rawT = s / stepsPerMove;
+            const eased = 1 - Math.pow(1 - rawT, 3);
+            turnPivot.quaternion.setFromAxisAngle(
+              effMove.axis,
+              effMove.angle * eased,
+            );
+            const isLastStep = s === stepsPerMove;
+            const isLastMove = mIdx === moves.length - 1;
+            const extraDelay =
+              isLastStep && !isLastMove ? Math.max(0, options.betweenMoveMs) : 0;
+            captureFrame(stepDelay + extraDelay);
+          }
+
+          // Commit move to temp state and restore piece hierarchy
+          if (pType === 'sq1' && built.sq1PieceGroups) {
+            for (const g of sq1Groups) built.group.add(g);
+            turnPivot.quaternion.identity();
+            const nextSq1 = applySq1MoveId(tempSq1, effMove.id);
+            if (nextSq1) tempSq1 = nextSq1;
+            applySq1StateToBuilt(built.sq1PieceGroups, tempSq1);
+          } else if (pType === 'fisher' && built.fisherPieceGroups) {
+            for (const g of fisherGroups) built.group.add(g);
+            turnPivot.quaternion.identity();
+            tempFisher = applyTurnMoveToFisherPoses(tempFisher, effMove);
+            eng.applyFisherPosesToBuilt(tempFisher);
+          } else if (pType === 'ivy' && built.ivyParityVariants) {
+            const parentGroup = built.ivyParityVariants[ivyStartParity].group;
+            for (const p of slicePieces) {
+              parentGroup.add(p.mesh);
+              p.mesh.position.copy(p.homePosition);
+              p.mesh.quaternion.copy(p.homeQuaternion);
+            }
+            turnPivot.quaternion.identity();
+            tempStickers = applyTurnMoveToStickers(
+              'ivy',
+              tempStickers,
+              effMove,
+              ivyStartParity,
+            );
+            if (doesIvyMoveFlipParity(effMove)) {
+              tempIvyParity = ivyStartParity === 0 ? 1 : 0;
+              applyIvyParityToBuilt(
+                built,
+                tempIvyParity,
+                tempStickers,
+                puzzleOpacityRef.current,
+              );
+            } else {
+              for (let i = 0; i < built.stickerMeshes.length; i++) {
+                if (tempStickers[i]) {
+                  applyStickerStateToMesh(
+                    built.stickerMeshes[i],
+                    tempStickers[i],
+                    puzzleOpacityRef.current,
+                  );
+                }
+              }
+            }
+          } else {
+            for (const p of slicePieces) {
+              built.group.add(p.mesh);
+              p.mesh.position.copy(p.homePosition);
+              p.mesh.quaternion.copy(p.homeQuaternion);
+            }
+            turnPivot.quaternion.identity();
+            tempStickers = applyTurnMoveToStickers(pType, tempStickers, effMove);
+            for (let i = 0; i < built.stickerMeshes.length; i++) {
+              if (tempStickers[i]) {
+                applyStickerStateToMesh(
+                  built.stickerMeshes[i],
+                  tempStickers[i],
+                  puzzleOpacityRef.current,
+                );
+              }
+            }
+          }
+
+          options.onProgress?.(0.05 + 0.9 * ((mIdx + 1) / moves.length));
+          // Yield to UI thread so progress bar updates smoothly
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+        }
+
+        captureFrame(Math.max(60, options.pauseEndMs));
+        gif.finish();
+        options.onProgress?.(1);
+        return new Blob([gif.bytes()], { type: 'image/gif' });
+      } finally {
+        turnPivot.quaternion.identity();
+        if (pType === 'sq1' && built.sq1PieceGroups) {
+          applySq1StateToBuilt(built.sq1PieceGroups, savedSq1);
+        } else if (pType === 'fisher' && built.fisherPieceGroups) {
+          eng.applyFisherPosesToBuilt(savedFisher);
+          for (let i = 0; i < built.stickerMeshes.length; i++) {
+            if (savedStickers[i]) {
+              applyStickerStateToMesh(
+                built.stickerMeshes[i],
+                savedStickers[i],
+                puzzleOpacityRef.current,
+              );
+            }
+          }
+        } else if (pType === 'ivy' && built.ivyParityVariants) {
+          applyIvyParityToBuilt(
+            built,
+            savedIvyParity,
+            savedStickers,
+            puzzleOpacityRef.current,
+          );
+        } else {
+          for (let i = 0; i < built.stickerMeshes.length; i++) {
+            if (savedStickers[i]) {
+              applyStickerStateToMesh(
+                built.stickerMeshes[i],
+                savedStickers[i],
+                puzzleOpacityRef.current,
+              );
+            }
+          }
+        }
+
+        const restoredAspect = prevW / prevH;
+        renderer.setClearColor(0x000000, 0);
+        renderer.setPixelRatio(prevPr);
+        renderer.setSize(prevW, prevH, false);
+        camera.aspect = restoredAspect;
+        camera.fov = computeCameraFov(restoredAspect);
+        camera.updateProjectionMatrix();
+
+        if (hoveredMesh && prevEmissiveHex !== null) {
+          const mat = hoveredMesh.material as THREE.MeshPhysicalMaterial;
+          if (mat.emissive) mat.emissive.setHex(prevEmissiveHex);
+        }
+
+        eng.requestRender();
+      }
     },
     setCameraPreset: (preset: CameraPreset) => {
       engineRef.current?.setCameraGoal(preset);
@@ -463,6 +860,7 @@ export const PuzzleViewport3D = forwardRef<
       pieces: MovablePiece[];
       fisherPieces: { index: number; group: THREE.Group }[];
       sq1Groups: THREE.Group[];
+      ivyParityAtStart: IvyParity;
       startTime: number;
       duration: number;
     }
@@ -510,6 +908,45 @@ export const PuzzleViewport3D = forwardRef<
           }
           turnPivot.quaternion.identity();
           applyFisherPosesToBuilt(nextPoses);
+        } else if (puzzleTypeRef.current === 'ivy' && built.ivyParityVariants) {
+          const oldParity = activeTurn.ivyParityAtStart;
+          const parentGroup = built.ivyParityVariants[oldParity].group;
+          for (const p of activeTurn.pieces) {
+            parentGroup.add(p.mesh);
+            p.mesh.position.copy(p.homePosition);
+            p.mesh.quaternion.copy(p.homeQuaternion);
+          }
+          turnPivot.quaternion.identity();
+
+          const nextStickers = applyTurnMoveToStickers(
+            'ivy',
+            stickersRef.current,
+            activeTurn.move,
+            oldParity,
+          );
+          stickersRef.current = nextStickers;
+
+          if (doesIvyMoveFlipParity(activeTurn.move)) {
+            const newParity: IvyParity = oldParity === 0 ? 1 : 0;
+            ivyParityRef.current = newParity;
+            applyIvyParityToBuilt(
+              built,
+              newParity,
+              nextStickers,
+              puzzleOpacityRef.current,
+            );
+            onIvyParityChangeRef.current?.(newParity);
+          } else {
+            for (let i = 0; i < built.stickerMeshes.length; i++) {
+              if (nextStickers[i]) {
+                applyStickerStateToMesh(
+                  built.stickerMeshes[i],
+                  nextStickers[i],
+                  puzzleOpacityRef.current,
+                );
+              }
+            }
+          }
         } else {
           for (const p of activeTurn.pieces) {
             built.group.add(p.mesh);
@@ -552,7 +989,11 @@ export const PuzzleViewport3D = forwardRef<
 
       while (turnQueue.length > 0) {
         const next = turnQueue.shift()!;
-        const { move, duration } = next;
+        const { duration } = next;
+        const move =
+          puzzleTypeRef.current === 'ivy'
+            ? resolveIvyMoveForParity(next.move, ivyParityRef.current)
+            : next.move;
 
         // Enforce SQ1 bandaging check before executing any `/` slice move
         if (puzzleTypeRef.current === 'sq1' && move.id === '/') {
@@ -573,8 +1014,8 @@ export const PuzzleViewport3D = forwardRef<
         if (puzzleTypeRef.current === 'sq1' && built.sq1PieceGroups) {
           const st = sq1StateRef.current;
           const byId = new Map<number, THREE.Group>();
-          for (const ref of built.sq1PieceGroups) {
-            byId.set(ref.pieceId, ref.group);
+          for (const gRef of built.sq1PieceGroups) {
+            byId.set(gRef.pieceId, gRef.group);
           }
           const ids = new Set<number>();
           if (move.id === '/') {
@@ -621,6 +1062,7 @@ export const PuzzleViewport3D = forwardRef<
           pieces: slicePieces,
           fisherPieces,
           sq1Groups,
+          ivyParityAtStart: ivyParityRef.current,
           startTime: now,
           duration: Math.max(40, duration),
         };
@@ -643,6 +1085,14 @@ export const PuzzleViewport3D = forwardRef<
               built.group.add(fp.group);
             }
             applyFisherPosesToBuilt(fisherPosesRef.current);
+          } else if (puzzleTypeRef.current === 'ivy' && built.ivyParityVariants) {
+            const parentGroup =
+              built.ivyParityVariants[activeTurn.ivyParityAtStart].group;
+            for (const p of activeTurn.pieces) {
+              parentGroup.add(p.mesh);
+              p.mesh.position.copy(p.homePosition);
+              p.mesh.quaternion.copy(p.homeQuaternion);
+            }
           } else {
             for (const p of activeTurn.pieces) {
               built.group.add(p.mesh);
@@ -669,6 +1119,24 @@ export const PuzzleViewport3D = forwardRef<
       const built = engineRef.current?.builtPuzzle;
       if (!activeTurn && puzzleTypeRef.current === 'sq1' && built?.sq1PieceGroups) {
         applySq1StateToBuilt(built.sq1PieceGroups, state);
+        requestRender();
+      }
+    };
+
+    const syncIvyParity = (parity: IvyParity) => {
+      ivyParityRef.current = parity;
+      const built = engineRef.current?.builtPuzzle;
+      if (
+        !activeTurn &&
+        puzzleTypeRef.current === 'ivy' &&
+        built?.ivyParityVariants
+      ) {
+        applyIvyParityToBuilt(
+          built,
+          parity,
+          stickersRef.current,
+          puzzleOpacityRef.current,
+        );
         requestRender();
       }
     };
@@ -945,7 +1413,11 @@ export const PuzzleViewport3D = forwardRef<
       clientX: number,
       clientY: number,
       allowBodyFallback = false,
-    ): { mesh: THREE.Mesh; point: THREE.Vector3 } | null => {
+    ): {
+      mesh: THREE.Mesh;
+      point: THREE.Vector3;
+      faceNormal?: THREE.Vector3;
+    } | null => {
       const built = engineRef.current?.builtPuzzle;
       if (!built) return null;
       const rect = dom.getBoundingClientRect();
@@ -954,7 +1426,19 @@ export const PuzzleViewport3D = forwardRef<
       raycaster.setFromCamera(_pointerNdc, camera);
       const hits = raycaster.intersectObjects(built.stickerMeshes, false);
       if (hits.length > 0) {
-        return { mesh: hits[0].object as THREE.Mesh, point: hits[0].point.clone() };
+        const hit0 = hits[0];
+        let faceNormal: THREE.Vector3 | undefined;
+        if (hit0.face) {
+          faceNormal = hit0.face.normal
+            .clone()
+            .transformDirection(hit0.object.matrixWorld)
+            .normalize();
+        }
+        return {
+          mesh: hit0.object as THREE.Mesh,
+          point: hit0.point.clone(),
+          faceNormal,
+        };
       }
 
       // On touch screens, if the finger lands on a black gap/bevel/edge of the cube,
@@ -1272,6 +1756,7 @@ export const PuzzleViewport3D = forwardRef<
                   swipeStickerIndex,
                   _dragVec3,
                   swipeHitNormal,
+                  puzzleTypeRef.current === 'ivy' ? ivyParityRef.current : 0,
                 );
               }
               if (move) {
@@ -1530,6 +2015,7 @@ export const PuzzleViewport3D = forwardRef<
       scene,
       camera,
       puzzleRoot,
+      turnPivot,
       builtPuzzle: null,
       requestRender,
       setCameraGoal,
@@ -1538,6 +2024,8 @@ export const PuzzleViewport3D = forwardRef<
       clearTurnQueue,
       syncFisherPoses,
       syncSq1State,
+      syncIvyParity,
+      applyFisherPosesToBuilt,
       hoveredMesh: null,
       isSoftwareGl,
       applyLighting,
@@ -1606,6 +2094,7 @@ export const PuzzleViewport3D = forwardRef<
       stickersRef.current,
       puzzleType === 'fisher' ? fisherPosesRef.current : undefined,
       puzzleType === 'sq1' ? sq1StateRef.current : undefined,
+      puzzleType === 'ivy' ? ivyParityRef.current : undefined,
     );
     eng.puzzleRoot.add(built.group);
     eng.builtPuzzle = built;
@@ -1640,6 +2129,12 @@ export const PuzzleViewport3D = forwardRef<
     if (!sq1State || puzzleType !== 'sq1') return;
     engineRef.current?.syncSq1State(sq1State);
   }, [sq1State, puzzleType]);
+
+  // Sync external Ivy parity (undo / reset / net rotation)
+  useEffect(() => {
+    if (ivyParity === undefined || puzzleType !== 'ivy') return;
+    engineRef.current?.syncIvyParity(ivyParity);
+  }, [ivyParity, puzzleType]);
 
   // Update whole-puzzle opacity (see-through body, core, and stickers) in-place
   useEffect(() => {

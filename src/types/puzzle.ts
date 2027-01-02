@@ -15,7 +15,8 @@ export type PuzzleType =
   | 'arrow3x3'
   | 'dino'
   | 'megaminx'
-  | 'sq1';
+  | 'sq1'
+  | 'penta2';
 
 export type Lang = 'zh' | 'en';
 
@@ -78,6 +79,22 @@ export interface Sq1State {
   d: number[];
   /** Whether the right middle equator half is flipped 180° (odd number of / moves) */
   eqFlipped: boolean;
+}
+
+export type IvyParity = 0 | 1;
+
+export type GifBackgroundMode = 'transparent' | 'dark' | 'light';
+
+export interface GifExportOptions {
+  resolution: number;
+  moveDurationMs: number;
+  fps: number;
+  pauseStartMs: number;
+  pauseEndMs: number;
+  betweenMoveMs: number;
+  background: GifBackgroundMode;
+  startFromSolved: boolean;
+  onProgress?: (progress: number) => void;
 }
 
 export interface PuzzleDefinition {

@@ -3,6 +3,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import {
   ArrowDirection,
   FisherPiecePose,
+  IvyParity,
   PuzzleType,
   Sq1State,
   StickerState,
@@ -32,6 +33,15 @@ import {
   SQ1_PIECES,
   SQ1_SLICE_AXIS,
 } from './sq1Model';
+import {
+  evalPenta2PieceRadius,
+  getPenta2PieceHalfRad,
+  PENTA2_LAYER_HEIGHT,
+  PENTA2_PIECES,
+  PENTA2_SIDE_NORMALS,
+  Penta2PieceKind,
+  samplePenta2PieceArcXZ,
+} from './penta2Model';
 
 export interface StickerGeoMeta {
   index: number;
@@ -61,6 +71,13 @@ export interface Sq1PieceGroupRef {
   group: THREE.Group;
 }
 
+export interface IvyParityVariant {
+  group: THREE.Group;
+  stickerMeshes: THREE.Mesh[];
+  stickerMeta: StickerGeoMeta[];
+  movablePieces: MovablePiece[];
+}
+
 export interface BuiltPuzzle {
   group: THREE.Group;
   stickerMeshes: THREE.Mesh[];
@@ -68,6 +85,7 @@ export interface BuiltPuzzle {
   movablePieces: MovablePiece[];
   fisherPieceGroups?: FisherPieceGroupRef[];
   sq1PieceGroups?: Sq1PieceGroupRef[];
+  ivyParityVariants?: [IvyParityVariant, IvyParityVariant];
   dispose: () => void;
 }
 
@@ -1333,20 +1351,66 @@ function buildFisherCube(
   return { group, stickerMeshes, stickerMeta, movablePieces, fisherPieceGroups };
 }
 
+const IVY_DIAG_MAPS: Record<IvyParity, Record<string, 'BL-TR' | 'TL-BR'>> = {
+  // Parity 0: active tetrahedral corners are {UFL, UBR, DFR, DBL} (xyz = -1)
+  0: {
+    U: 'TL-BR',
+    R: 'TL-BR',
+    F: 'BL-TR',
+    D: 'TL-BR',
+    L: 'TL-BR',
+    B: 'BL-TR',
+  },
+  // Parity 1 (after any 90° whole-cube rotation): active corners are {UFR, UBL, DFL, DBR} (xyz = +1)
+  1: {
+    U: 'BL-TR',
+    R: 'BL-TR',
+    F: 'TL-BR',
+    D: 'BL-TR',
+    L: 'BL-TR',
+    B: 'TL-BR',
+  },
+};
+
+export function applyIvyParityToBuilt(
+  built: BuiltPuzzle,
+  parity: IvyParity,
+  stickers: StickerState[],
+  puzzleOpacity = 1,
+): void {
+  const variants = built.ivyParityVariants;
+  if (!variants) return;
+  const active = variants[parity];
+  const inactive = variants[parity === 0 ? 1 : 0];
+
+  active.group.visible = true;
+  inactive.group.visible = false;
+
+  built.stickerMeshes = active.stickerMeshes;
+  built.stickerMeta = active.stickerMeta;
+  built.movablePieces = active.movablePieces;
+
+  for (let i = 0; i < active.stickerMeshes.length; i++) {
+    const st = stickers[i];
+    if (st) {
+      applyStickerStateToMesh(active.stickerMeshes[i], st, puzzleOpacity);
+    }
+  }
+}
+
 function buildIvyCube(
   stickers: StickerState[],
   geometriesToDispose: THREE.BufferGeometry[],
   materialsToDispose: THREE.Material[],
+  initialParity: IvyParity = 0,
 ): {
   group: THREE.Group;
   stickerMeshes: THREE.Mesh[];
   stickerMeta: StickerGeoMeta[];
   movablePieces: MovablePiece[];
+  ivyParityVariants: [IvyParityVariant, IvyParityVariant];
 } {
   const group = new THREE.Group();
-  const stickerMeshes: THREE.Mesh[] = [];
-  const stickerMeta: StickerGeoMeta[] = [];
-  const movablePieces: MovablePiece[] = [];
 
   const size = 2.36;
   const half = size / 2;
@@ -1361,16 +1425,6 @@ function buildIvyCube(
   geometriesToDispose.push(coreGeo);
   const coreMesh = new THREE.Mesh(coreGeo, coreMat);
   group.add(coreMesh);
-
-  // Diagonal orientation per face so 4 tetrahedral corners (UFL, UBR, DFR, DBL) are rotating wing corners
-  const diagMap: Record<string, 'BL-TR' | 'TL-BR'> = {
-    U: 'TL-BR',
-    R: 'TL-BR',
-    F: 'BL-TR',
-    D: 'TL-BR',
-    L: 'TL-BR',
-    B: 'BL-TR',
-  };
 
   const margin = 0.14;
   const gap = 0.11;
@@ -1426,66 +1480,88 @@ function buildIvyCube(
   const shellOffset = bodySize / 2 - shellDepth + 0.02;
   const tileOffset = bodySize / 2 + 0.045;
   const centerRadius = bodySize / 2 + 0.022;
-  let stickerIdx = 0;
 
-  for (const frame of CUBE_FACE_FRAMES) {
-    const diag = diagMap[frame.id] ?? 'BL-TR';
-    const { tileGeos, shellGeos, centroids2D } = cache[diag];
-    const basis = makeBasisMatrix(frame.right, frame.up, frame.normal);
-    const faceQuat = new THREE.Quaternion().setFromRotationMatrix(basis);
+  const buildVariant = (parity: IvyParity): IvyParityVariant => {
+    const vGroup = new THREE.Group();
+    const stickerMeshes: THREE.Mesh[] = [];
+    const stickerMeta: StickerGeoMeta[] = [];
+    const movablePieces: MovablePiece[] = [];
+    const diagMap = IVY_DIAG_MAPS[parity];
+    let stickerIdx = 0;
 
-    for (let i = 0; i < 3; i++) {
-      const c2 = centroids2D[i];
-      const stickerCenter = frame.normal
-        .clone()
-        .multiplyScalar(centerRadius)
-        .addScaledVector(frame.right, c2.x)
-        .addScaledVector(frame.up, c2.y);
+    for (const frame of CUBE_FACE_FRAMES) {
+      const diag = diagMap[frame.id] ?? 'BL-TR';
+      const { tileGeos, shellGeos, centroids2D } = cache[diag];
+      const basis = makeBasisMatrix(frame.right, frame.up, frame.normal);
+      const faceQuat = new THREE.Quaternion().setFromRotationMatrix(basis);
 
-      const pieceGrp = new THREE.Group();
-      group.add(pieceGrp);
+      for (let i = 0; i < 3; i++) {
+        const c2 = centroids2D[i];
+        const stickerCenter = frame.normal
+          .clone()
+          .multiplyScalar(centerRadius)
+          .addScaledVector(frame.right, c2.x)
+          .addScaledVector(frame.up, c2.y);
 
-      const sMesh = new THREE.Mesh(shellGeos[i], bodyMat);
-      sMesh.position.copy(frame.normal).multiplyScalar(shellOffset);
-      sMesh.quaternion.copy(faceQuat);
-      sMesh.castShadow = true;
-      sMesh.receiveShadow = true;
-      pieceGrp.add(sMesh);
+        const pieceGrp = new THREE.Group();
+        vGroup.add(pieceGrp);
 
-      const st = stickers[stickerIdx] ?? { color: '#F8FAFC', opacity: 1 };
-      const mat = createStickerMaterial(st);
-      materialsToDispose.push(mat);
+        const sMesh = new THREE.Mesh(shellGeos[i], bodyMat);
+        sMesh.position.copy(frame.normal).multiplyScalar(shellOffset);
+        sMesh.quaternion.copy(faceQuat);
+        sMesh.castShadow = true;
+        sMesh.receiveShadow = true;
+        pieceGrp.add(sMesh);
 
-      const mesh = new THREE.Mesh(tileGeos[i], mat);
-      mesh.position.copy(frame.normal).multiplyScalar(tileOffset);
-      mesh.quaternion.copy(faceQuat);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.userData = { stickerIndex: stickerIdx, faceId: frame.id };
-      applyStickerStateToMesh(mesh, st);
-      pieceGrp.add(mesh);
+        const st = stickers[stickerIdx] ?? { color: '#F8FAFC', opacity: 1 };
+        const mat = createStickerMaterial(st);
+        materialsToDispose.push(mat);
 
-      stickerMeta.push({
-        index: stickerIdx,
-        faceId: frame.id,
-        center: stickerCenter.clone(),
-        normal: frame.normal.clone(),
-        right: frame.right.clone(),
-        up: frame.up.clone(),
-      });
-      movablePieces.push({
-        mesh: pieceGrp,
-        center: stickerCenter.clone(),
-        homePosition: new THREE.Vector3(0, 0, 0),
-        homeQuaternion: new THREE.Quaternion(),
-      });
+        const mesh = new THREE.Mesh(tileGeos[i], mat);
+        mesh.position.copy(frame.normal).multiplyScalar(tileOffset);
+        mesh.quaternion.copy(faceQuat);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.userData = { stickerIndex: stickerIdx, faceId: frame.id };
+        applyStickerStateToMesh(mesh, st);
+        pieceGrp.add(mesh);
 
-      stickerMeshes.push(mesh);
-      stickerIdx++;
+        stickerMeta.push({
+          index: stickerIdx,
+          faceId: frame.id,
+          center: stickerCenter.clone(),
+          normal: frame.normal.clone(),
+          right: frame.right.clone(),
+          up: frame.up.clone(),
+        });
+        movablePieces.push({
+          mesh: pieceGrp,
+          center: stickerCenter.clone(),
+          homePosition: new THREE.Vector3(0, 0, 0),
+          homeQuaternion: new THREE.Quaternion(),
+        });
+
+        stickerMeshes.push(mesh);
+        stickerIdx++;
+      }
     }
-  }
 
-  return { group, stickerMeshes, stickerMeta, movablePieces };
+    vGroup.visible = parity === initialParity;
+    group.add(vGroup);
+    return { group: vGroup, stickerMeshes, stickerMeta, movablePieces };
+  };
+
+  const variant0 = buildVariant(0);
+  const variant1 = buildVariant(1);
+  const active = initialParity === 0 ? variant0 : variant1;
+
+  return {
+    group,
+    stickerMeshes: active.stickerMeshes,
+    stickerMeta: active.stickerMeta,
+    movablePieces: active.movablePieces,
+    ivyParityVariants: [variant0, variant1],
+  };
 }
 
 function buildPyraminx(
@@ -2430,11 +2506,483 @@ function buildSq1(
   return { group, stickerMeshes, stickerMeta, movablePieces, sq1PieceGroups };
 }
 
+/**
+ * Build a true curved cylindrical-arc side sticker shell matching the exact Reuleaux
+ * circular-arc surface of a SengSo 5-Axis 2x2 piece (either a Small Edge or one half
+ * of a Big Corner), complete with rounded corners and beveled perimeter skirt.
+ */
+function makePenta2CurvedSideStickerGeo(
+  kind: Penta2PieceKind,
+  isTop: boolean,
+  deltaMin: number,
+  deltaMax: number,
+): THREE.BufferGeometry {
+  const H = PENTA2_LAYER_HEIGHT;
+  const yPadTop = 0.088;
+  const yPadMid = 0.086;
+  const yMin = isTop ? yPadMid : -H + yPadTop;
+  const yMax = isTop ? H - yPadTop : -yPadMid;
+  const yCenter = (yMin + yMax) * 0.5;
+  const yHalf = (yMax - yMin) * 0.5;
+  const deltaCenter = (deltaMin + deltaMax) * 0.5;
+  const deltaHalf = (deltaMax - deltaMin) * 0.5;
+  const maxHalfRad = getPenta2PieceHalfRad(kind);
+
+  const uSteps = kind === 'edge' ? 18 : 16;
+  const vSteps = 8;
+  const cornerR = 0.2;
+
+  const evalSurface = (uRaw: number, vRaw: number, radialExtra: number) => {
+    const ax = Math.abs(uRaw);
+    const ay = Math.abs(vRaw);
+    const b = 1 - cornerR;
+    let u = uRaw;
+    let v = vRaw;
+    if (ax > b && ay > b) {
+      const dx = ax - b;
+      const dy = ay - b;
+      const hyp = Math.hypot(dx, dy);
+      if (hyp > 1e-6) {
+        const scale = Math.max(dx, dy) / hyp;
+        u = Math.sign(uRaw) * (b + dx * scale);
+        v = Math.sign(vRaw) * (b + dy * scale);
+      }
+    }
+
+    const delta = deltaCenter + u * deltaHalf;
+    const y = yCenter + v * yHalf;
+    const rBase = evalPenta2PieceRadius(kind, delta) - 0.008;
+    const r = rBase + radialExtra;
+
+    const eps = 1e-4;
+    const dP = Math.min(maxHalfRad, Math.max(-maxHalfRad, delta + eps));
+    const dM = Math.min(maxHalfRad, Math.max(-maxHalfRad, delta - eps));
+    const drdDelta =
+      (evalPenta2PieceRadius(kind, dP) - evalPenta2PieceRadius(kind, dM)) /
+      Math.max(1e-6, dP - dM);
+
+    const sinD = Math.sin(delta);
+    const cosD = Math.cos(delta);
+    const x = r * sinD;
+    const z = r * cosD;
+
+    // Outward normal: T_delta x T_y = (r sin δ - r' cos δ, 0, r cos δ + r' sin δ)
+    let nx = r * sinD - drdDelta * cosD;
+    let nz = r * cosD + drdDelta * sinD;
+    const nLen = Math.hypot(nx, nz) || 1;
+    nx /= nLen;
+    nz /= nLen;
+
+    return { x, y, z, nx, nz };
+  };
+
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+
+  const cols = uSteps + 1;
+  const rows = vSteps + 1;
+  for (let j = 0; j < rows; j++) {
+    const v = -1 + (2 * j) / vSteps;
+    for (let i = 0; i < cols; i++) {
+      const u = -1 + (2 * i) / uSteps;
+      const isPerimeter = i === 0 || i === uSteps || j === 0 || j === vSteps;
+      const extra = isPerimeter ? 0.008 : 0.015;
+      const pt = evalSurface(u, v, extra);
+      positions.push(pt.x, pt.y, pt.z);
+      normals.push(pt.nx, 0, pt.nz);
+    }
+  }
+
+  for (let j = 0; j < vSteps; j++) {
+    for (let i = 0; i < uSteps; i++) {
+      const p00 = j * cols + i;
+      const p10 = p00 + 1;
+      const p01 = p00 + cols;
+      const p11 = p01 + 1;
+      indices.push(p00, p10, p11, p00, p11, p01);
+    }
+  }
+
+  // Closed beveled perimeter skirt
+  const ringUV: [number, number][] = [];
+  for (let i = 0; i <= uSteps; i++) ringUV.push([-1 + (2 * i) / uSteps, -1]);
+  for (let j = 1; j <= vSteps; j++) ringUV.push([1, -1 + (2 * j) / vSteps]);
+  for (let i = uSteps - 1; i >= 0; i--) ringUV.push([-1 + (2 * i) / uSteps, 1]);
+  for (let j = vSteps - 1; j >= 1; j--) ringUV.push([-1, -1 + (2 * j) / vSteps]);
+
+  const skirtStart = positions.length / 3;
+  const ringLen = ringUV.length;
+  for (let k = 0; k < ringLen; k++) {
+    const [u, v] = ringUV[k];
+    const outerPt = evalSurface(u, v, 0.008);
+    const innerPt = evalSurface(u, v, -0.006);
+    positions.push(outerPt.x, outerPt.y, outerPt.z);
+    normals.push(outerPt.nx, 0, outerPt.nz);
+    positions.push(innerPt.x, innerPt.y, innerPt.z);
+    normals.push(innerPt.nx, 0, innerPt.nz);
+  }
+
+  for (let k = 0; k < ringLen; k++) {
+    const nextK = (k + 1) % ringLen;
+    const o0 = skirtStart + k * 2;
+    const i0 = o0 + 1;
+    const o1 = skirtStart + nextK * 2;
+    const i1 = o1 + 1;
+    indices.push(o0, i0, i1, o0, i1, o1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildPenta2(
+  stickers: StickerState[],
+  geos: THREE.BufferGeometry[],
+  mats: THREE.Material[],
+): {
+  group: THREE.Group;
+  stickerMeshes: THREE.Mesh[];
+  stickerMeta: StickerGeoMeta[];
+  movablePieces: MovablePiece[];
+} {
+  const group = new THREE.Group();
+  const stickerMeshes: THREE.Mesh[] = [];
+  const stickerMeta: StickerGeoMeta[] = [];
+  const movablePieces: MovablePiece[] = [];
+
+  const bodyMat = createBodyMaterial();
+  const coreMat = createCoreMaterial();
+  mats.push(bodyMat, coreMat);
+
+  // Dark spherical inner core seals wider seams during 120° and 180° turns
+  const coreGeo = new THREE.SphereGeometry(0.88, 28, 20);
+  geos.push(coreGeo);
+  const coreMesh = new THREE.Mesh(coreGeo, coreMat);
+  group.add(coreMesh);
+
+  const H = PENTA2_LAYER_HEIGHT;
+  const layerGap = 0.064;
+  const halfSeamGap = 0.028; // visible seam = 0.056 between adjacent piece bodies
+  const bodyBevel = 0.022;
+
+  // Build exact parallel-inset wedge/kite polygon points in Extrude shape coordinates (x, -z)
+  const makeParallelInsetShapePts = (
+    kind: Penta2PieceKind,
+    outerRadiusOffset: number,
+    rInner: number,
+    sideInsetDist: number,
+    steps = 24,
+  ): THREE.Vector2[] => {
+    const halfRad = getPenta2PieceHalfRad(kind);
+    const outerArc = samplePenta2PieceArcXZ(kind, steps, outerRadiusOffset, sideInsetDist);
+    const innerAngInset = Math.asin(Math.min(0.92, sideInsetDist / rInner));
+    const startDelta = -halfRad + innerAngInset;
+    const endDelta = halfRad - innerAngInset;
+    return [
+      new THREE.Vector2(rInner * Math.sin(startDelta), -rInner * Math.cos(startDelta)),
+      ...outerArc.map((p) => new THREE.Vector2(p.x, -p.y)),
+      new THREE.Vector2(rInner * Math.sin(endDelta), -rInner * Math.cos(endDelta)),
+    ];
+  };
+
+  // Curved body geometry for Big Corner (大角) or Small Edge (小邊) in canonical frame (+Z).
+  // ExtrudeGeometry expands the 2D profile outward by bodyBevel, so we pre-subtract bodyBevel
+  // to maintain exact uniform seam gaps (2 * halfSeamGap = 0.056) and flush outer faces.
+  const makePieceBodyGeo = (kind: Penta2PieceKind, isTop: boolean): THREE.BufferGeometry => {
+    const bodyInsetDist = halfSeamGap + bodyBevel;
+    const rInner = kind === 'edge' ? 0.24 : 0.22;
+    const pts = makeParallelInsetShapePts(kind, -bodyBevel - 0.008, rInner, bodyInsetDist, 24);
+    const shape = new THREE.Shape();
+    shape.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) {
+      shape.lineTo(pts[i].x, pts[i].y);
+    }
+    shape.closePath();
+
+    const bodyHeight = H - layerGap;
+    const extrudeDepth = Math.max(0.05, bodyHeight - bodyBevel * 2);
+    const g = new THREE.ExtrudeGeometry(shape, {
+      depth: extrudeDepth,
+      bevelEnabled: true,
+      bevelThickness: bodyBevel,
+      bevelSize: bodyBevel,
+      bevelSegments: 4,
+      curveSegments: 12,
+    });
+    g.rotateX(-Math.PI / 2);
+    if (isTop) {
+      g.translate(0, layerGap * 0.5 + bodyBevel, 0);
+    } else {
+      g.translate(0, -H + layerGap * 0.5 + bodyBevel, 0);
+    }
+    g.computeVertexNormals();
+    geos.push(g);
+    return g;
+  };
+
+  // Curved cap sticker for Big Corner (large kite) or Small Edge (compact wedge)
+  const makeCapStickerGeo = (kind: Penta2PieceKind, isTop: boolean): THREE.BufferGeometry => {
+    const capBevelSize = 0.005;
+    const capInsetDist = halfSeamGap + 0.026 + capBevelSize;
+    const rInner = kind === 'edge' ? 0.30 : 0.26;
+    const rawPts = makeParallelInsetShapePts(kind, -0.058, rInner, capInsetDist, 24);
+    const shape = createRoundedPolygonShape(rawPts, kind === 'edge' ? 0.032 : 0.044);
+    const stickerDepth = 0.009;
+    const g = new THREE.ExtrudeGeometry(shape, {
+      depth: stickerDepth,
+      bevelEnabled: true,
+      bevelThickness: 0.004,
+      bevelSize: capBevelSize,
+      bevelSegments: 3,
+      curveSegments: 8,
+    });
+    g.rotateX(-Math.PI / 2);
+    if (isTop) {
+      g.translate(0, H - layerGap * 0.5 + 0.001, 0);
+    } else {
+      g.translate(0, -H + layerGap * 0.5 - stickerDepth - 0.001, 0);
+    }
+    g.computeVertexNormals();
+    geos.push(g);
+    return g;
+  };
+
+  const bodyGeos = {
+    edge_U: makePieceBodyGeo('edge', true),
+    corner_U: makePieceBodyGeo('corner', true),
+    edge_D: makePieceBodyGeo('edge', false),
+    corner_D: makePieceBodyGeo('corner', false),
+  };
+  const capGeos = {
+    edge_U: makeCapStickerGeo('edge', true),
+    corner_U: makeCapStickerGeo('corner', true),
+    edge_D: makeCapStickerGeo('edge', false),
+    corner_D: makeCapStickerGeo('corner', false),
+  };
+
+  const edgeHalf = getPenta2PieceHalfRad('edge');
+  const cornerHalf = getPenta2PieceHalfRad('corner');
+  const edgeSeamR = evalPenta2PieceRadius('edge', edgeHalf);
+  const cornerSeamR = evalPenta2PieceRadius('corner', cornerHalf);
+  const sideMarginDist = halfSeamGap + 0.024;
+  const edgeSideInset = Math.asin(Math.min(0.9, sideMarginDist / edgeSeamR));
+  const cornerSideInset = Math.asin(Math.min(0.9, sideMarginDist / cornerSeamR));
+  const cornerSplit = 0.036;
+
+  const sideGeos = {
+    edge_U: makePenta2CurvedSideStickerGeo('edge', true, -edgeHalf + edgeSideInset, edgeHalf - edgeSideInset),
+    edge_D: makePenta2CurvedSideStickerGeo('edge', false, -edgeHalf + edgeSideInset, edgeHalf - edgeSideInset),
+    cornerL_U: makePenta2CurvedSideStickerGeo('corner', true, -cornerHalf + cornerSideInset, -cornerSplit),
+    cornerR_U: makePenta2CurvedSideStickerGeo('corner', true, cornerSplit, cornerHalf - cornerSideInset),
+    cornerL_D: makePenta2CurvedSideStickerGeo('corner', false, -cornerHalf + cornerSideInset, -cornerSplit),
+    cornerR_D: makePenta2CurvedSideStickerGeo('corner', false, cornerSplit, cornerHalf - cornerSideInset),
+  };
+  geos.push(
+    sideGeos.edge_U,
+    sideGeos.edge_D,
+    sideGeos.cornerL_U,
+    sideGeos.cornerR_U,
+    sideGeos.cornerL_D,
+    sideGeos.cornerR_D,
+  );
+
+  const yAxis = new THREE.Vector3(0, 1, 0);
+
+  for (const def of PENTA2_PIECES) {
+    const isTop = def.layer === 'U';
+    const alphaRad = THREE.MathUtils.degToRad(def.azimuthDeg);
+    const pieceQuat = new THREE.Quaternion().setFromAxisAngle(yAxis, alphaRad);
+    const key = `${def.kind}_${def.layer}` as keyof typeof bodyGeos;
+
+    const pGroup = new THREE.Group();
+    pGroup.quaternion.copy(pieceQuat);
+
+    const bodyMesh = new THREE.Mesh(bodyGeos[key], bodyMat);
+    bodyMesh.castShadow = true;
+    bodyMesh.receiveShadow = true;
+    bodyMesh.userData.isBody = true;
+    pGroup.add(bodyMesh);
+
+    // 1. Cap sticker (U or D)
+    const capSt = stickers[def.capSticker] ?? { color: def.capColor, opacity: 1 };
+    const capMat = createStickerMaterial(capSt);
+    mats.push(capMat);
+    const capMesh = new THREE.Mesh(capGeos[key], capMat);
+    capMesh.castShadow = true;
+    capMesh.receiveShadow = true;
+    capMesh.renderOrder = 1;
+    capMesh.userData = {
+      stickerIndex: def.capSticker,
+      faceId: def.capFaceId,
+      baseOpacity: capSt.opacity,
+    };
+    applyStickerStateToMesh(capMesh, capSt);
+    pGroup.add(capMesh);
+
+    const rCap = def.kind === 'corner' ? 0.82 : 0.62;
+    stickerMeshes[def.capSticker] = capMesh;
+    stickerMeta[def.capSticker] = {
+      index: def.capSticker,
+      faceId: def.capFaceId,
+      center: new THREE.Vector3(
+        rCap * Math.sin(alphaRad),
+        isTop ? H : -H,
+        rCap * Math.cos(alphaRad),
+      ),
+      normal: new THREE.Vector3(0, isTop ? 1 : -1, 0),
+      right: new THREE.Vector3(Math.cos(alphaRad), 0, -Math.sin(alphaRad)),
+      up: new THREE.Vector3(
+        (isTop ? -1 : 1) * Math.sin(alphaRad),
+        0,
+        (isTop ? -1 : 1) * Math.cos(alphaRad),
+      ),
+    };
+
+    const ySide = isTop ? H * 0.5 : -H * 0.5;
+
+    if (def.kind === 'edge') {
+      // 2a. Small Edge: single curved side sticker
+      const idx = def.sideSticker!;
+      const faceId = def.sideFaceId!;
+      const sideSt = stickers[idx] ?? { color: def.sideColor!, opacity: 1 };
+      const sideMat = createStickerMaterial(sideSt);
+      mats.push(sideMat);
+      const sideMesh = new THREE.Mesh(
+        isTop ? sideGeos.edge_U : sideGeos.edge_D,
+        sideMat,
+      );
+      sideMesh.castShadow = true;
+      sideMesh.receiveShadow = true;
+      sideMesh.renderOrder = 1;
+      sideMesh.userData = {
+        stickerIndex: idx,
+        faceId,
+        baseOpacity: sideSt.opacity,
+      };
+      applyStickerStateToMesh(sideMesh, sideSt);
+      pGroup.add(sideMesh);
+
+      const rSide = evalPenta2PieceRadius('edge', 0);
+      const nVec = PENTA2_SIDE_NORMALS[faceId].clone();
+      stickerMeshes[idx] = sideMesh;
+      stickerMeta[idx] = {
+        index: idx,
+        faceId,
+        center: new THREE.Vector3(
+          rSide * Math.sin(alphaRad),
+          ySide,
+          rSide * Math.cos(alphaRad),
+        ),
+        normal: nVec,
+        right: new THREE.Vector3(nVec.z, 0, -nVec.x),
+        up: new THREE.Vector3(0, 1, 0),
+      };
+    } else {
+      // 2b. Big Corner: two adjacent curved side stickers meeting at the rounded corner apex
+      const leftIdx = def.leftSideSticker!;
+      const leftFace = def.leftSideFaceId!;
+      const leftSt = stickers[leftIdx] ?? { color: def.leftSideColor!, opacity: 1 };
+      const leftMat = createStickerMaterial(leftSt);
+      mats.push(leftMat);
+      const leftMesh = new THREE.Mesh(
+        isTop ? sideGeos.cornerL_U : sideGeos.cornerL_D,
+        leftMat,
+      );
+      leftMesh.castShadow = true;
+      leftMesh.receiveShadow = true;
+      leftMesh.renderOrder = 1;
+      leftMesh.userData = {
+        stickerIndex: leftIdx,
+        faceId: leftFace,
+        baseOpacity: leftSt.opacity,
+      };
+      applyStickerStateToMesh(leftMesh, leftSt);
+      pGroup.add(leftMesh);
+
+      const halfAngle = cornerHalf * 0.5;
+      const aLeft = alphaRad - halfAngle;
+      const rLeft = evalPenta2PieceRadius('corner', -halfAngle);
+      const nLeft = PENTA2_SIDE_NORMALS[leftFace].clone();
+      stickerMeshes[leftIdx] = leftMesh;
+      stickerMeta[leftIdx] = {
+        index: leftIdx,
+        faceId: leftFace,
+        center: new THREE.Vector3(
+          rLeft * Math.sin(aLeft),
+          ySide,
+          rLeft * Math.cos(aLeft),
+        ),
+        normal: nLeft,
+        right: new THREE.Vector3(nLeft.z, 0, -nLeft.x),
+        up: new THREE.Vector3(0, 1, 0),
+      };
+
+      const rightIdx = def.rightSideSticker!;
+      const rightFace = def.rightSideFaceId!;
+      const rightSt = stickers[rightIdx] ?? { color: def.rightSideColor!, opacity: 1 };
+      const rightMat = createStickerMaterial(rightSt);
+      mats.push(rightMat);
+      const rightMesh = new THREE.Mesh(
+        isTop ? sideGeos.cornerR_U : sideGeos.cornerR_D,
+        rightMat,
+      );
+      rightMesh.castShadow = true;
+      rightMesh.receiveShadow = true;
+      rightMesh.renderOrder = 1;
+      rightMesh.userData = {
+        stickerIndex: rightIdx,
+        faceId: rightFace,
+        baseOpacity: rightSt.opacity,
+      };
+      applyStickerStateToMesh(rightMesh, rightSt);
+      pGroup.add(rightMesh);
+
+      const aRight = alphaRad + halfAngle;
+      const rRight = evalPenta2PieceRadius('corner', halfAngle);
+      const nRight = PENTA2_SIDE_NORMALS[rightFace].clone();
+      stickerMeshes[rightIdx] = rightMesh;
+      stickerMeta[rightIdx] = {
+        index: rightIdx,
+        faceId: rightFace,
+        center: new THREE.Vector3(
+          rRight * Math.sin(aRight),
+          ySide,
+          rRight * Math.cos(aRight),
+        ),
+        normal: nRight,
+        right: new THREE.Vector3(nRight.z, 0, -nRight.x),
+        up: new THREE.Vector3(0, 1, 0),
+      };
+    }
+
+    const rPiece = def.kind === 'corner' ? 0.85 : 0.68;
+    group.add(pGroup);
+    movablePieces.push({
+      mesh: pGroup,
+      center: new THREE.Vector3(
+        rPiece * Math.sin(alphaRad),
+        ySide,
+        rPiece * Math.cos(alphaRad),
+      ),
+      homePosition: new THREE.Vector3(0, 0, 0),
+      homeQuaternion: pieceQuat.clone(),
+    });
+  }
+
+  return { group, stickerMeshes, stickerMeta, movablePieces };
+}
+
 export function buildPuzzleModel(
   puzzleType: PuzzleType,
   stickers: StickerState[],
   fisherPoses?: FisherPiecePose[],
   sq1State?: Sq1State,
+  ivyParity: IvyParity = 0,
 ): BuiltPuzzle {
   const geometriesToDispose: THREE.BufferGeometry[] = [];
   const materialsToDispose: THREE.Material[] = [];
@@ -2446,6 +2994,7 @@ export function buildPuzzleModel(
     movablePieces: MovablePiece[];
     fisherPieceGroups?: FisherPieceGroupRef[];
     sq1PieceGroups?: Sq1PieceGroupRef[];
+    ivyParityVariants?: [IvyParityVariant, IvyParityVariant];
   };
 
   switch (puzzleType) {
@@ -2488,7 +3037,7 @@ export function buildPuzzleModel(
       );
       break;
     case 'ivy':
-      built = buildIvyCube(stickers, geometriesToDispose, materialsToDispose);
+      built = buildIvyCube(stickers, geometriesToDispose, materialsToDispose, ivyParity);
       break;
     case 'pyraminx':
       built = buildPyraminx(stickers, geometriesToDispose, materialsToDispose);
@@ -2504,6 +3053,9 @@ export function buildPuzzleModel(
       break;
     case 'sq1':
       built = buildSq1(stickers, geometriesToDispose, materialsToDispose, sq1State);
+      break;
+    case 'penta2':
+      built = buildPenta2(stickers, geometriesToDispose, materialsToDispose);
       break;
   }
 
@@ -2526,11 +3078,30 @@ export function buildPuzzleModel(
     movablePieces: built.movablePieces,
     fisherPieceGroups: built.fisherPieceGroups,
     sq1PieceGroups: built.sq1PieceGroups,
+    ivyParityVariants: built.ivyParityVariants,
     dispose,
   };
 }
 
 const stickerMetaCache = new Map<PuzzleType, StickerGeoMeta[]>();
+const ivyStickerMetaCache = new Map<IvyParity, StickerGeoMeta[]>();
+
+export function getIvyStickerMeta(parity: IvyParity): StickerGeoMeta[] {
+  const cached = ivyStickerMetaCache.get(parity);
+  if (cached) return cached;
+  const built = buildPuzzleModel('ivy', [], undefined, undefined, parity);
+  const cloned = built.stickerMeta.map((m) => ({
+    index: m.index,
+    faceId: m.faceId,
+    center: m.center.clone(),
+    normal: m.normal.clone(),
+    right: m.right.clone(),
+    up: m.up.clone(),
+  }));
+  built.dispose();
+  ivyStickerMetaCache.set(parity, cloned);
+  return cloned;
+}
 
 export function getPuzzleStickerMeta(puzzleType: PuzzleType): StickerGeoMeta[] {
   const cached = stickerMetaCache.get(puzzleType);
