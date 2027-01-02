@@ -87,6 +87,8 @@ export type GifBackgroundMode = 'transparent' | 'dark' | 'light';
 
 export type AnimationExportFormat = 'gif' | 'mp4';
 
+export type FtoOrientationMode = 'corner' | 'face';
+
 export interface GifExportOptions {
   format?: AnimationExportFormat;
   resolution: number;
@@ -98,6 +100,7 @@ export interface GifExportOptions {
   background: GifBackgroundMode;
   startFromSolved: boolean;
   stickers?: StickerState[];
+  ftoMode?: FtoOrientationMode;
   onProgress?: (progress: number) => void;
 }
 

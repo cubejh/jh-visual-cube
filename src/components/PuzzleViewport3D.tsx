@@ -32,6 +32,7 @@ import {
   applyTurnMoveToStickers,
   createInitialFisherPoses,
   doesIvyMoveFlipParity,
+  findClosestOrientationMoves,
   findFisherSwipeTurnMove,
   findSwipeTurnMove,
   getPuzzleMoves,
@@ -50,6 +51,7 @@ import {
   CameraAngles,
   CameraPreset,
   FisherPiecePose,
+  FtoOrientationMode,
   GifExportOptions,
   IvyParity,
   PuzzleType,
@@ -66,6 +68,7 @@ export interface PuzzleViewport3DHandle {
   ) => Promise<Blob | null>;
   setCameraPreset: (preset: CameraPreset) => void;
   setCameraAngles: (angles: CameraAngles) => void;
+  orientToCurrentCamera: () => { moves: TurnMoveSpec[]; changed: boolean } | null;
   enqueueTurn: (move: TurnMoveSpec, durationMs?: number) => void;
   clearTurnQueue: () => void;
 }
@@ -80,6 +83,7 @@ interface PuzzleViewport3DProps {
   dragPaintMode: boolean;
   lightIntensity?: number;
   puzzleOpacity?: number;
+  ftoMode?: FtoOrientationMode;
   initialCameraAngles?: CameraAngles;
   onStickerClick: (stickerIndex: number, isSecondaryAction?: boolean) => void;
   onTurnCommit: (move: TurnMoveSpec) => void;
@@ -114,10 +118,29 @@ const FTO_CAMERA_PRESET_POSITIONS: Record<
   reset: { pos: [2.35, 1.2, 6.7], up: [0, 1, 0] },
 };
 
-function getCameraPresetConfig(puzzleType: PuzzleType, preset: CameraPreset) {
-  return puzzleType === 'fto'
-    ? FTO_CAMERA_PRESET_POSITIONS[preset]
-    : CAMERA_PRESET_POSITIONS[preset];
+const FTO_FACE_CAMERA_PRESET_POSITIONS: Record<
+  CameraPreset,
+  { pos: [number, number, number]; up: [number, number, number] }
+> = {
+  'iso-ufr': { pos: [2.1, 5.95, 2.8], up: [0, 1, 0] },
+  'iso-ubl': { pos: [-2.1, 5.95, -2.8], up: [0, 1, 0] },
+  'top-oll': { pos: [0, 5.55, -3.92], up: [0, 1, 0] },
+  front: { pos: [0, 5.55, 3.92], up: [0, 1, 0] },
+  bottom: { pos: [0, -5.55, 3.92], up: [0, 1, 0] },
+  reset: { pos: [2.1, 5.95, 2.8], up: [0, 1, 0] },
+};
+
+function getCameraPresetConfig(
+  puzzleType: PuzzleType,
+  preset: CameraPreset,
+  ftoMode: FtoOrientationMode = 'corner',
+) {
+  if (puzzleType === 'fto') {
+    return ftoMode === 'face'
+      ? FTO_FACE_CAMERA_PRESET_POSITIONS[preset]
+      : FTO_CAMERA_PRESET_POSITIONS[preset];
+  }
+  return CAMERA_PRESET_POSITIONS[preset];
 }
 
 // Reusable math objects outside render loop
@@ -160,6 +183,7 @@ export const PuzzleViewport3D = forwardRef<
     dragPaintMode,
     lightIntensity = 0,
     puzzleOpacity = 1,
+    ftoMode = 'corner',
     initialCameraAngles,
     onStickerClick,
     onTurnCommit,
@@ -185,6 +209,8 @@ export const PuzzleViewport3D = forwardRef<
   lightIntensityRef.current = lightIntensity;
   const puzzleOpacityRef = useRef(puzzleOpacity);
   puzzleOpacityRef.current = puzzleOpacity;
+  const ftoModeRef = useRef<FtoOrientationMode>(ftoMode);
+  ftoModeRef.current = ftoMode;
   const initialCameraAnglesRef = useRef(initialCameraAngles);
   const onCameraAnglesChangeRef = useRef(onCameraAnglesChange);
   const dragPaintModeRef = useRef(dragPaintMode);
@@ -223,6 +249,7 @@ export const PuzzleViewport3D = forwardRef<
     requestRender: () => void;
     setCameraGoal: (preset: CameraPreset, immediate?: boolean) => void;
     setCameraAngles: (angles: CameraAngles) => void;
+    setCameraQuat: (nextQuat: THREE.Quaternion) => void;
     enqueueTurn: (move: TurnMoveSpec, durationMs?: number) => void;
     clearTurnQueue: () => void;
     syncFisherPoses: (poses: FisherPiecePose[]) => void;
@@ -747,6 +774,34 @@ export const PuzzleViewport3D = forwardRef<
     },
     setCameraAngles: (angles: CameraAngles) => {
       engineRef.current?.setCameraAngles(angles);
+    },
+    orientToCurrentCamera: () => {
+      const eng = engineRef.current;
+      if (!eng) return null;
+      eng.clearTurnQueue();
+      const pType = puzzleTypeRef.current;
+      const mode = ftoModeRef.current;
+      if (pType === 'fto' && mode === 'face') {
+        _targetPos.set(0, 5.55, 3.92);
+      } else {
+        _targetPos.set(0, 0, 1);
+      }
+      _lookUp.set(0, 1, 0);
+      _lookMat.lookAt(_targetPos, _zeroVec, _lookUp);
+      const homeQuat = new THREE.Quaternion().setFromRotationMatrix(_lookMat).normalize();
+      const best = findClosestOrientationMoves(
+        pType,
+        eng.camera.quaternion,
+        homeQuat,
+        mode,
+      );
+      if (best.moves.length > 0) {
+        const nextCamQuat = best.quat.clone().multiply(eng.camera.quaternion).normalize();
+        eng.setCameraQuat(nextCamQuat);
+      }
+      // Smoothly glide from the continuous oriented angle into the ideal canonical view
+      eng.setCameraGoal('iso-ufr');
+      return { moves: best.moves, changed: true };
     },
     enqueueTurn: (move: TurnMoveSpec, durationMs?: number) => {
       engineRef.current?.enqueueTurn(move, durationMs);
@@ -1378,7 +1433,11 @@ export const PuzzleViewport3D = forwardRef<
     }
 
     const setCameraGoal = (preset: CameraPreset, immediate = false) => {
-      const cfg = getCameraPresetConfig(puzzleTypeRef.current, preset);
+      const cfg = getCameraPresetConfig(
+        puzzleTypeRef.current,
+        preset,
+        ftoModeRef.current,
+      );
       _targetPos.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
       cameraGoalDistance = THREE.MathUtils.clamp(
         _targetPos.length() || 7.2,
@@ -1423,6 +1482,17 @@ export const PuzzleViewport3D = forwardRef<
       suppressAngleEmit = true;
       requestRender();
       suppressAngleEmit = false;
+    };
+
+    const setCameraQuat = (nextQuat: THREE.Quaternion) => {
+      cameraGoalActive = false;
+      velYaw = 0;
+      velPitch = 0;
+      velRoll = 0;
+      camQuat.copy(nextQuat).normalize();
+      applyCameraTransform();
+      emitCameraAnglesIfChanged();
+      requestRender();
     };
 
     // Unified Raycasting, Painting, Swipe-to-Turn & Unrestricted Orbit State Machine
@@ -2136,6 +2206,7 @@ export const PuzzleViewport3D = forwardRef<
       requestRender,
       setCameraGoal,
       setCameraAngles,
+      setCameraQuat,
       enqueueTurn,
       clearTurnQueue,
       syncFisherPoses,

@@ -5,6 +5,7 @@ import {
   Code2,
   Compass,
   Copy,
+  Crosshair,
   Download,
   Eraser,
   Film,
@@ -60,6 +61,7 @@ import {
   CameraAngles,
   CameraPreset,
   FisherPiecePose,
+  FtoOrientationMode,
   GifExportOptions,
   IvyParity,
   Lang,
@@ -136,6 +138,9 @@ export default function App() {
   const [backdropMode, setBackdropMode] = useState<BackdropMode>('checker-dark');
   const [lightIntensityPct, setLightIntensityPct] = useState<number>(0);
   const [lightMenuOpen, setLightMenuOpen] = useState<boolean>(false);
+  const [ftoMode, setFtoMode] = useState<FtoOrientationMode>('corner');
+  const [orientedFeedback, setOrientedFeedback] = useState<boolean>(false);
+  const orientTimerRef = useRef<number | null>(null);
   const lastNonZeroLightRef = useRef<number>(100);
   const lightMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -614,17 +619,59 @@ export default function App() {
   );
 
   const handleExecuteAlgorithm = useCallback(() => {
-    const parsed = parseAlgorithm(puzzleType, algInput);
+    const parsed = parseAlgorithm(puzzleType, algInput, ftoMode);
     if (parsed.moves.length === 0) return;
     const speed = parsed.moves.length > 5 ? 110 : 160;
     handleRunMoves(parsed.moves, speed);
-  }, [puzzleType, algInput, handleRunMoves]);
+  }, [puzzleType, algInput, ftoMode, handleRunMoves]);
 
   const handleScramble = useCallback(() => {
     viewport3DRef.current?.clearTurnQueue();
-    const seq = generateScrambleMoves(puzzleType);
+    const seq = generateScrambleMoves(puzzleType, ftoMode);
     handleRunMoves(seq, viewMode === 'net' ? 0 : 85);
-  }, [puzzleType, viewMode, handleRunMoves]);
+  }, [puzzleType, ftoMode, viewMode, handleRunMoves]);
+
+  const handleOrientToCamera = useCallback(() => {
+    const res = viewport3DRef.current?.orientToCurrentCamera();
+    if (!res) return;
+    if (res.moves.length > 0) {
+      if (puzzleType === 'fisher') {
+        let nextP = fisherPoses;
+        for (const m of res.moves) {
+          nextP = applyTurnMoveToFisherPoses(nextP, m);
+        }
+        commitStickers(puzzleType, puzzleStickers[puzzleType], nextP);
+      } else if (puzzleType === 'ivy') {
+        let nextParity: IvyParity = ivyParityRef.current;
+        let next = puzzleStickers[puzzleType];
+        for (const m of res.moves) {
+          const eff = resolveIvyMoveForParity(m, nextParity);
+          next = applyTurnMoveToStickers('ivy', next, eff, nextParity);
+          if (doesIvyMoveFlipParity(eff)) {
+            nextParity = nextParity === 0 ? 1 : 0;
+          }
+        }
+        commitStickers(
+          puzzleType,
+          next,
+          undefined,
+          undefined,
+          nextParity,
+        );
+      } else if (puzzleType !== 'sq1') {
+        let next = puzzleStickers[puzzleType];
+        for (const m of res.moves) {
+          next = applyTurnMoveToStickers(puzzleType, next, m);
+        }
+        commitStickers(puzzleType, next);
+      }
+    }
+    setOrientedFeedback(true);
+    if (orientTimerRef.current) window.clearTimeout(orientTimerRef.current);
+    orientTimerRef.current = window.setTimeout(() => {
+      setOrientedFeedback(false);
+    }, 1000);
+  }, [puzzleType, puzzleStickers, fisherPoses, commitStickers]);
 
   const getPresetLabel = useCallback(
     (presetId: string, zhLabel: string) =>
@@ -793,10 +840,11 @@ export default function App() {
         (await viewport3DRef.current?.exportAlgorithmGif(moves, {
           ...options,
           stickers: options.stickers ?? activeStickers,
+          ftoMode: options.ftoMode ?? (puzzleType === 'fto' ? ftoMode : undefined),
         })) ?? null
       );
     },
-    [activeStickers],
+    [activeStickers, puzzleType, ftoMode],
   );
 
   useEffect(() => {
@@ -832,8 +880,8 @@ export default function App() {
   const canUndo = undoStacks[puzzleType].length > 0;
   const opacityPct = Math.round(puzzleOpacity * 100);
   const turnGroups = useMemo(
-    () => getQuickTurnGroups(puzzleType),
-    [puzzleType],
+    () => getQuickTurnGroups(puzzleType, ftoMode),
+    [puzzleType, ftoMode],
   );
 
   const paletteItems = useMemo(
@@ -1342,20 +1390,75 @@ export default function App() {
               {/* Mode 1: 轉動方塊 (Default) */}
               {toolMode === 'turn' && (
                 <div className="space-y-3 pt-2 border-t border-white/10">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-xs text-neutral-400">
                       {isZh ? '轉動' : 'Moves'}
                     </span>
-                    <button
-                      type="button"
-                      onClick={handleScramble}
-                      title={isZh ? '隨機打亂方塊' : 'Scramble puzzle'}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#111317] hover:bg-white/10 border border-white/10 text-xs text-neutral-200 transition-colors cursor-pointer"
-                    >
-                      <Shuffle className="w-3 h-3" />
-                      {isZh ? '打亂' : 'Scramble'}
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleOrientToCamera}
+                        disabled={viewMode === 'net'}
+                        title={
+                          isZh
+                            ? '依目前視角最接近的面重新定向'
+                            : 'Orient puzzle to the closest viewed face'
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#111317] hover:bg-white/10 border border-white/10 text-xs text-neutral-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                      >
+                        {orientedFeedback ? (
+                          <Check className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <Crosshair className="w-3 h-3" />
+                        )}
+                        {orientedFeedback
+                          ? isZh
+                            ? '已定向'
+                            : 'Aligned'
+                          : isZh
+                            ? '定向'
+                            : 'Orient'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleScramble}
+                        title={isZh ? '隨機打亂方塊' : 'Scramble puzzle'}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#111317] hover:bg-white/10 border border-white/10 text-xs text-neutral-200 transition-colors cursor-pointer"
+                      >
+                        <Shuffle className="w-3 h-3" />
+                        {isZh ? '打亂' : 'Scramble'}
+                      </button>
+                    </div>
                   </div>
+
+                  {puzzleType === 'fto' && (
+                    <div className="rounded-lg bg-[#111317] border border-white/10 p-2 space-y-1.5">
+                      <span className="text-[11px] font-medium text-neutral-400 block">
+                        {isZh ? '轉動基準' : 'Orientation'}
+                      </span>
+                      <div className="grid grid-cols-2 gap-1">
+                        {(
+                          [
+                            ['corner', isZh ? '面向角' : 'Corner'],
+                            ['face', isZh ? '面向面' : 'Face'],
+                          ] as const
+                        ).map(([mode, label]) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => setFtoMode(mode)}
+                            className={`py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                              ftoMode === mode
+                                ? 'bg-neutral-100 text-neutral-950'
+                                : 'bg-[#181b21] text-neutral-300 hover:text-white'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   <div
                     className={`grid gap-1.5 ${
@@ -1827,6 +1930,7 @@ export default function App() {
               dragPaintMode={dragPaintMode}
               lightIntensity={lightIntensityPct / 100}
               puzzleOpacity={puzzleOpacity}
+              ftoMode={ftoMode}
               initialCameraAngles={cameraAngles}
               onStickerClick={handleStickerClick}
               onTurnCommit={handleTurnCommit}
@@ -1928,6 +2032,8 @@ export default function App() {
         puzzleType={puzzleType}
         definition={definition}
         cameraAngles={cameraAngles}
+        ftoMode={ftoMode}
+        onFtoModeChange={setFtoMode}
         initialAlgorithm={algInput}
         onAlgorithmChange={setAlgInput}
         onGenerateGif={handleGenerateGif}

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   ArrowDirection,
   FisherPiecePose,
+  FtoOrientationMode,
   IvyParity,
   PuzzleType,
   StickerState,
@@ -1178,7 +1179,7 @@ function buildPyraminxMoves(): TurnMoveSpec[] {
   return moves;
 }
 
-function buildFTOMoves(): TurnMoveSpec[] {
+function buildFTOMoves(ftoMode: FtoOrientationMode = 'corner'): TurnMoveSpec[] {
   const angle120 = (2 * Math.PI) / 3;
   // Matches buildFTO vertex-front octahedron geometry
   const a = 1.76;
@@ -1191,16 +1192,32 @@ function buildFTOMoves(): TurnMoveSpec[] {
   const V_DL = new THREE.Vector3(-s, -s, 0);
   const V_DR = new THREE.Vector3(s, -s, 0);
 
-  const faces = [
-    { id: 'U', vTop: V_F, vLeft: V_UR, vRight: V_UL },
-    { id: 'F', vTop: V_F, vLeft: V_DL, vRight: V_DR },
-    { id: 'R', vTop: V_UR, vLeft: V_F, vRight: V_DR },
-    { id: 'L', vTop: V_UL, vLeft: V_DL, vRight: V_F },
-    { id: 'BR', vTop: V_UR, vLeft: V_DR, vRight: V_B },
-    { id: 'BL', vTop: V_UL, vLeft: V_B, vRight: V_DL },
-    { id: 'B', vTop: V_B, vLeft: V_UL, vRight: V_UR },
-    { id: 'D', vTop: V_B, vLeft: V_DR, vRight: V_DL },
-  ];
+  // Corner-front mapping (default): vertex +Z faces viewer.
+  // Face-front mapping: inverted triangle U_corner faces viewer as F,
+  // with top edge B_corner as U, right edge R_corner as R, left edge L_corner as L,
+  // opposite faces F_corner as D and D_corner as B, remaining BR_corner as BR, BL_corner as BL.
+  const faces =
+    ftoMode === 'face'
+      ? [
+          { id: 'F', vTop: V_F, vLeft: V_UR, vRight: V_UL },
+          { id: 'U', vTop: V_B, vLeft: V_UL, vRight: V_UR },
+          { id: 'R', vTop: V_UR, vLeft: V_F, vRight: V_DR },
+          { id: 'L', vTop: V_UL, vLeft: V_DL, vRight: V_F },
+          { id: 'BR', vTop: V_UR, vLeft: V_DR, vRight: V_B },
+          { id: 'BL', vTop: V_UL, vLeft: V_B, vRight: V_DL },
+          { id: 'D', vTop: V_F, vLeft: V_DL, vRight: V_DR },
+          { id: 'B', vTop: V_B, vLeft: V_DR, vRight: V_DL },
+        ]
+      : [
+          { id: 'U', vTop: V_F, vLeft: V_UR, vRight: V_UL },
+          { id: 'F', vTop: V_F, vLeft: V_DL, vRight: V_DR },
+          { id: 'R', vTop: V_UR, vLeft: V_F, vRight: V_DR },
+          { id: 'L', vTop: V_UL, vLeft: V_DL, vRight: V_F },
+          { id: 'BR', vTop: V_UR, vLeft: V_DR, vRight: V_B },
+          { id: 'BL', vTop: V_UL, vLeft: V_B, vRight: V_DL },
+          { id: 'B', vTop: V_B, vLeft: V_UL, vRight: V_UR },
+          { id: 'D', vTop: V_B, vLeft: V_DR, vRight: V_DL },
+        ];
 
   const normals = new Map<string, THREE.Vector3>();
   const moves: TurnMoveSpec[] = [];
@@ -1262,12 +1279,21 @@ function buildFTOMoves(): TurnMoveSpec[] {
     });
   }
 
-  // Whole-puzzle rotations: x (120° around R), y (120° around U), z (90° around front vertex +Z)
-  const rotDefs: { id: string; axis: THREE.Vector3; cwAngle: number; has180?: boolean; axis180?: THREE.Vector3 }[] = [
-    { id: 'x', axis: normals.get('R')!, cwAngle: -angle120, has180: true, axis180: AXIS_X },
-    { id: 'y', axis: normals.get('U')!, cwAngle: -angle120, has180: true, axis180: AXIS_Y },
-    { id: 'z', axis: AXIS_Z, cwAngle: -Math.PI / 2, has180: true, axis180: AXIS_Z },
-  ];
+  // Whole-puzzle rotations preserve the octahedron's fixed face/vertex frame so XYZ never switches modes:
+  // - corner mode: x (120° around R), y (120° around U), z (90° around front vertex +Z)
+  // - face mode:   x (120° around R), y (120° around U), z (120° around front face F)
+  const rotDefs: { id: string; axis: THREE.Vector3; cwAngle: number; has180?: boolean; axis180?: THREE.Vector3 }[] =
+    ftoMode === 'face'
+      ? [
+          { id: 'x', axis: normals.get('R')!, cwAngle: -angle120, has180: true, axis180: AXIS_X },
+          { id: 'y', axis: normals.get('U')!, cwAngle: -angle120, has180: true, axis180: AXIS_Y },
+          { id: 'z', axis: normals.get('F')!, cwAngle: -angle120, has180: true, axis180: AXIS_Z },
+        ]
+      : [
+          { id: 'x', axis: normals.get('R')!, cwAngle: -angle120, has180: true, axis180: AXIS_X },
+          { id: 'y', axis: normals.get('U')!, cwAngle: -angle120, has180: true, axis180: AXIS_Y },
+          { id: 'z', axis: AXIS_Z, cwAngle: -Math.PI / 2, has180: true, axis180: AXIS_Z },
+        ];
   for (const r of rotDefs) {
     moves.push({
       id: r.id,
@@ -1302,7 +1328,7 @@ function buildFTOMoves(): TurnMoveSpec[] {
         angle: Math.PI,
         minDot: -10,
         maxDot: 10,
-        quickButton: false,
+        quickButton: true,
         isRotation: true,
         axisKey: `ROT-${r.id}`,
       });
@@ -1429,10 +1455,14 @@ function buildMegaminxMoves(): TurnMoveSpec[] {
   return moves;
 }
 
-const moveCache = new Map<PuzzleType, TurnMoveSpec[]>();
+const moveCache = new Map<string, TurnMoveSpec[]>();
 
-export function getPuzzleMoves(puzzleType: PuzzleType): TurnMoveSpec[] {
-  const existing = moveCache.get(puzzleType);
+export function getPuzzleMoves(
+  puzzleType: PuzzleType,
+  ftoMode: FtoOrientationMode = 'corner',
+): TurnMoveSpec[] {
+  const cacheKey = puzzleType === 'fto' ? `fto:${ftoMode}` : puzzleType;
+  const existing = moveCache.get(cacheKey);
   if (existing) return existing;
 
   let moves: TurnMoveSpec[];
@@ -1475,7 +1505,7 @@ export function getPuzzleMoves(puzzleType: PuzzleType): TurnMoveSpec[] {
       moves = buildPyraminxMoves();
       break;
     case 'fto':
-      moves = buildFTOMoves();
+      moves = buildFTOMoves(ftoMode);
       break;
     case 'dino':
       moves = buildDinoMoves();
@@ -1490,7 +1520,7 @@ export function getPuzzleMoves(puzzleType: PuzzleType): TurnMoveSpec[] {
       moves = buildPenta2Moves();
       break;
   }
-  moveCache.set(puzzleType, moves);
+  moveCache.set(cacheKey, moves);
   return moves;
 }
 
@@ -1703,12 +1733,15 @@ export interface TurnMoveGroup {
   items: TurnMoveGroupItem[];
 }
 
-export function getQuickTurnGroups(puzzleType: PuzzleType): {
+export function getQuickTurnGroups(
+  puzzleType: PuzzleType,
+  ftoMode: FtoOrientationMode = 'corner',
+): {
   primaryGroups: TurnMoveGroup[];
   extraGroups: TurnMoveGroup[];
   rotGroups: TurnMoveGroup[];
 } {
-  const all = getPuzzleMoves(puzzleType);
+  const all = getPuzzleMoves(puzzleType, ftoMode);
   const byId = new Map(all.map((m) => [m.id, m]));
 
   const makeGroup = (
@@ -1885,7 +1918,11 @@ export function getQuickTurnGroups(puzzleType: PuzzleType): {
     }
 
     case 'fto': {
-      for (const f of ['U', 'F', 'R', 'L', 'BR', 'BL', 'D', 'B']) {
+      const ftoOrder =
+        ftoMode === 'face'
+          ? ['F', 'U', 'R', 'L', 'BR', 'BL', 'D', 'B']
+          : ['U', 'F', 'R', 'L', 'BR', 'BL', 'D', 'B'];
+      for (const f of ftoOrder) {
         const g = makeGroup(f, 2, [
           { id: f },
           { id: `${f}'` },
@@ -1895,9 +1932,9 @@ export function getQuickTurnGroups(puzzleType: PuzzleType): {
         if (g) primaryGroups.push(g);
       }
       rotGroups = compact([
-        makeGroup('x', 2, [{ id: 'x' }, { id: "x'" }]),
-        makeGroup('y', 2, [{ id: 'y' }, { id: "y'" }]),
-        makeGroup('z', 2, [{ id: 'z' }, { id: "z'" }]),
+        makeGroup('x', 3, [{ id: 'x' }, { id: "x'" }, { id: 'x2' }]),
+        makeGroup('y', 3, [{ id: 'y' }, { id: "y'" }, { id: 'y2' }]),
+        makeGroup('z', 3, [{ id: 'z' }, { id: "z'" }, { id: 'z2' }]),
       ]);
       break;
     }
@@ -2272,40 +2309,72 @@ export function findSwipeTurnMove(
   return bestMove;
 }
 
+function normalizeAlgText(text: string): string {
+  return text
+    .replace(/[（]/g, '(')
+    .replace(/[）]/g, ')')
+    .replace(/[［]/g, '[')
+    .replace(/[］]/g, ']')
+    .replace(/[｛]/g, '{')
+    .replace(/[｝]/g, '}')
+    .replace(/[，]/g, ',')
+    .replace(/[／]/g, '/')
+    .replace(/[’′＇]/g, "'")
+    .replace(/[−–—－]/g, '-');
+}
+
 /**
- * Parse a whitespace-separated move algorithm string into individual TurnMoveSpecs.
- * Supports modifiers like `'`, `2` (expanded to two turns except native 180° moves like R2/x2).
+ * Parse a move algorithm string into individual TurnMoveSpecs.
+ * - For Square-1: supports `(u,d)` and unparenthesized `u,d` with or without spaces around `/`.
+ * - For other puzzles: ignores grouping parentheses/brackets (`()`, `[]`, `{}`), supports attached
+ *   group repeats like `(R U R' U')3`, and expands `2` / `2'` modifiers.
  */
 export function parseAlgorithm(
   puzzleType: PuzzleType,
   text: string,
+  ftoMode: FtoOrientationMode = 'corner',
 ): { moves: TurnMoveSpec[]; invalidTokens: string[] } {
-  const allMoves = getPuzzleMoves(puzzleType);
+  const allMoves = getPuzzleMoves(puzzleType, ftoMode);
+  const normalized = normalizeAlgText(text);
+
   if (puzzleType === 'sq1') {
     const result: TurnMoveSpec[] = [];
     const invalidTokens: string[] = [];
     const byId = new Map(allMoves.map((m) => [m.id, m]));
-    // Support standard WCA SQ1 notation with or without spaces around `/`: e.g. (1,0)/(-1,-1)/(3,0)/
-    const sq1TokenRegex = /\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)|\/|\S+/g;
+    // Normalize into [-5..6] mod 12
+    const norm = (n: number) => {
+      const r = ((n % 12) + 12) % 12;
+      return r > 6 ? r - 12 : r;
+    };
+    // Support standard WCA SQ1 notation with or without parentheses or spaces around `/`:
+    // e.g. `(1,0)/(-1,-1)/(3,0)/` or `/ 3,3 / -1,0 / 2,-4 / 4,-2`
+    const sq1TokenRegex =
+      /\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)|(-?\d+)\s*,\s*(-?\d+)|\/|[()[\]{}]|[^\s/()[\]{}]+/g;
     let match: RegExpExecArray | null;
-    while ((match = sq1TokenRegex.exec(text)) !== null) {
+    while ((match = sq1TokenRegex.exec(normalized)) !== null) {
       const raw = match[0].trim();
-      if (!raw || raw === ',') continue;
+      if (
+        !raw ||
+        raw === ',' ||
+        raw === '(' ||
+        raw === ')' ||
+        raw === '[' ||
+        raw === ']' ||
+        raw === '{' ||
+        raw === '}'
+      ) {
+        continue;
+      }
       if (raw === '/') {
         const slash = byId.get('/');
         if (slash) result.push(slash);
         continue;
       }
-      if (match[1] !== undefined && match[2] !== undefined) {
-        const uRaw = parseInt(match[1], 10);
-        const dRaw = parseInt(match[2], 10);
-        // Normalize into [-5..6] mod 12
-        const norm = (n: number) => {
-          const r = ((n % 12) + 12) % 12;
-          return r > 6 ? r - 12 : r;
-        };
-        const u = norm(uRaw);
-        const d = norm(dRaw);
+      const uStr = match[1] ?? match[3];
+      const dStr = match[2] ?? match[4];
+      if (uStr !== undefined && dStr !== undefined) {
+        const u = norm(parseInt(uStr, 10));
+        const d = norm(parseInt(dStr, 10));
         if (u !== 0) {
           const mu = byId.get(`(${u},0)`);
           if (mu) result.push(mu);
@@ -2333,35 +2402,82 @@ export function parseAlgorithm(
   const lookupMove = (token: string): TurnMoveSpec | undefined =>
     byExact.get(token) ?? byLower.get(token.toLowerCase());
 
-  const tokens = text
-    .trim()
-    .split(/[\s,]+/)
-    .filter(Boolean);
-  const result: TurnMoveSpec[] = [];
-  const invalidTokens: string[] = [];
-
-  for (const raw of tokens) {
-    const clean = raw.replace(/[’′]/g, "'");
+  const resolveMoveToken = (clean: string): TurnMoveSpec[] | null => {
     const direct = lookupMove(clean);
-    if (direct) {
-      result.push(direct);
-      continue;
+    if (direct) return [direct];
+    if (clean.length > 2 && clean.endsWith("2'")) {
+      const base = clean.slice(0, -2);
+      const basePrime = lookupMove(`${base}'`);
+      if (basePrime) return [basePrime, basePrime];
+      const baseDouble = lookupMove(`${base}2`);
+      if (baseDouble) return [baseDouble];
+      const baseMove = lookupMove(base);
+      if (baseMove) return [baseMove, baseMove];
     }
-    if (clean.endsWith('2')) {
+    if (clean.length > 1 && clean.endsWith('2')) {
       const base = clean.slice(0, -1);
       const baseMove = lookupMove(base);
-      if (baseMove) {
-        result.push(baseMove, baseMove);
-        continue;
-      }
+      if (baseMove) return [baseMove, baseMove];
     }
-    invalidTokens.push(raw);
+    return null;
+  };
+
+  // Tokenize grouping delimiters separately so `(R U R' U')` and `(R U R' U')3` never fail lookup
+  const tokenRegex = /[()[\]{}]|[^\s,()[\]{}]+/g;
+  const frames: TurnMoveSpec[][] = [[]];
+  const invalidTokens: string[] = [];
+  const MAX_GROUP_REPEAT = 20;
+
+  let match: RegExpExecArray | null;
+  while ((match = tokenRegex.exec(normalized)) !== null) {
+    const raw = match[0];
+    if (raw === '(' || raw === '[' || raw === '{') {
+      frames.push([]);
+      continue;
+    }
+    if (raw === ')' || raw === ']' || raw === '}') {
+      // Optional attached repeat count after closing delimiter, e.g. `(R U R' U')3` or `(R U)*2`
+      let repeat = 1;
+      const tail = normalized.slice(tokenRegex.lastIndex);
+      const repMatch = tail.match(/^(?:[×*]?(\d+))(?=[\s,()[\]{}]|$)/);
+      if (repMatch) {
+        const parsedRep = parseInt(repMatch[1], 10);
+        if (parsedRep >= 1) {
+          repeat = Math.min(parsedRep, MAX_GROUP_REPEAT);
+          tokenRegex.lastIndex += repMatch[0].length;
+        }
+      }
+      if (frames.length > 1) {
+        const groupMoves = frames.pop()!;
+        const target = frames[frames.length - 1];
+        for (let r = 0; r < repeat; r++) {
+          target.push(...groupMoves);
+        }
+      }
+      continue;
+    }
+
+    const resolved = resolveMoveToken(raw);
+    if (resolved) {
+      frames[frames.length - 1].push(...resolved);
+    } else {
+      invalidTokens.push(raw);
+    }
   }
 
-  return { moves: result, invalidTokens };
+  // Flush any unclosed grouping frames so valid moves inside aren't lost
+  while (frames.length > 1) {
+    const leftover = frames.pop()!;
+    frames[frames.length - 1].push(...leftover);
+  }
+
+  return { moves: frames[0], invalidTokens };
 }
 
-export function generateScrambleMoves(puzzleType: PuzzleType): TurnMoveSpec[] {
+export function generateScrambleMoves(
+  puzzleType: PuzzleType,
+  ftoMode: FtoOrientationMode = 'corner',
+): TurnMoveSpec[] {
   if (puzzleType === 'sq1') {
     const byId = new Map(getPuzzleMoves('sq1').map((m) => [m.id, m]));
     return generateSq1ScrambleIds(12)
@@ -2369,7 +2485,7 @@ export function generateScrambleMoves(puzzleType: PuzzleType): TurnMoveSpec[] {
       .filter((m): m is TurnMoveSpec => Boolean(m));
   }
 
-  const quick = getPuzzleMoves(puzzleType).filter((m) => {
+  const quick = getPuzzleMoves(puzzleType, ftoMode).filter((m) => {
     if (m.isRotation) return false;
     if (puzzleType === 'pyraminx') {
       return Boolean(m.quickButton) && !['u', 'r', 'l', 'b'].some((t) => m.id.startsWith(t));
@@ -2420,4 +2536,84 @@ export function generateScrambleMoves(puzzleType: PuzzleType): TurnMoveSpec[] {
   }
 
   return seq;
+}
+
+interface OrientationGroupEntry {
+  quat: THREE.Quaternion;
+  moves: TurnMoveSpec[];
+}
+
+const orientationGroupCache = new Map<string, OrientationGroupEntry[]>();
+
+function getRotationGroupEntries(
+  puzzleType: PuzzleType,
+  ftoMode: FtoOrientationMode = 'corner',
+): OrientationGroupEntry[] {
+  const key = puzzleType === 'fto' ? `fto:${ftoMode}` : puzzleType;
+  const cached = orientationGroupCache.get(key);
+  if (cached) return cached;
+
+  const rots = getPuzzleMoves(puzzleType, ftoMode).filter((m) => m.isRotation);
+  const qKey = (q: THREE.Quaternion) => {
+    const n = q.clone().normalize();
+    const arr = [n.x, n.y, n.z, n.w];
+    const firstNonZero = arr.find((v) => Math.abs(v) > 1e-4) ?? 1;
+    const sign = firstNonZero < 0 ? -1 : 1;
+    return arr.map((v) => Math.round(v * sign * 1000)).join(',');
+  };
+
+  const start: OrientationGroupEntry = {
+    quat: new THREE.Quaternion(),
+    moves: [],
+  };
+  const seen = new Map<string, OrientationGroupEntry>([[qKey(start.quat), start]]);
+  const queue: OrientationGroupEntry[] = [start];
+
+  while (queue.length > 0 && seen.size < 120) {
+    const cur = queue.shift()!;
+    for (const m of rots) {
+      const mq = new THREE.Quaternion().setFromAxisAngle(m.axis, m.angle);
+      const nextQ = mq.multiply(cur.quat.clone()).normalize();
+      const k = qKey(nextQ);
+      if (!seen.has(k)) {
+        const entry: OrientationGroupEntry = {
+          quat: nextQ,
+          moves: [...cur.moves, m],
+        };
+        seen.set(k, entry);
+        queue.push(entry);
+      }
+    }
+  }
+
+  const list = [...seen.values()];
+  orientationGroupCache.set(key, list);
+  return list;
+}
+
+/**
+ * Find the shortest sequence of whole-puzzle rotation moves whose resulting orientation
+ * brings the currently viewed face closest to the puzzle's canonical front frame.
+ */
+export function findClosestOrientationMoves(
+  puzzleType: PuzzleType,
+  camQuat: THREE.Quaternion,
+  homeQuat: THREE.Quaternion,
+  ftoMode: FtoOrientationMode = 'corner',
+): { quat: THREE.Quaternion; moves: TurnMoveSpec[] } {
+  const group = getRotationGroupEntries(puzzleType, ftoMode);
+  if (group.length <= 1) {
+    return { quat: new THREE.Quaternion(), moves: [] };
+  }
+  const target = homeQuat.clone().multiply(camQuat.clone().invert()).normalize();
+  let best = group[0];
+  let bestDot = -1;
+  for (const entry of group) {
+    const dot = Math.abs(entry.quat.dot(target));
+    if (dot > bestDot) {
+      bestDot = dot;
+      best = entry;
+    }
+  }
+  return best;
 }

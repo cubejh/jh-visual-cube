@@ -184,11 +184,19 @@ export function sliceSq1(state: Sq1State): Sq1State | null {
  *   "(u,d)"    -> combined U/D twist (e.g. "(1,0)", "(0,-3)", "(-1,2)")
  */
 export function parseSq1MoveId(id: string): { type: 'slash' } | { type: 'twist'; u: number; d: number } | null {
-  const trimmed = id.trim();
+  const trimmed = id
+    .trim()
+    .replace(/[（]/g, '(')
+    .replace(/[）]/g, ')')
+    .replace(/[，]/g, ',')
+    .replace(/[／]/g, '/')
+    .replace(/[−–—－]/g, '-');
   if (trimmed === '/') return { type: 'slash' };
-  const m = trimmed.match(/^\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)$/);
+  const m = trimmed.match(/^(?:\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)|(-?\d+)\s*,\s*(-?\d+))$/);
   if (!m) return null;
-  return { type: 'twist', u: parseInt(m[1], 10), d: parseInt(m[2], 10) };
+  const uStr = m[1] ?? m[3];
+  const dStr = m[2] ?? m[4];
+  return { type: 'twist', u: parseInt(uStr, 10), d: parseInt(dStr, 10) };
 }
 
 export function applySq1MoveId(state: Sq1State, moveId: string): Sq1State | null {

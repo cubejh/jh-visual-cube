@@ -4,6 +4,7 @@ import { parseAlgorithm, TurnMoveSpec } from '../three/puzzleMoves';
 import {
   AnimationExportFormat,
   CameraAngles,
+  FtoOrientationMode,
   GifBackgroundMode,
   GifExportOptions,
   Lang,
@@ -17,6 +18,8 @@ interface GifExportModalProps {
   puzzleType: PuzzleType;
   definition: PuzzleDefinition;
   cameraAngles: CameraAngles;
+  ftoMode: FtoOrientationMode;
+  onFtoModeChange: (mode: FtoOrientationMode) => void;
   initialAlgorithm: string;
   onAlgorithmChange: (alg: string) => void;
   onGenerateGif: (
@@ -72,6 +75,8 @@ export function GifExportModal({
   puzzleType,
   definition,
   cameraAngles,
+  ftoMode,
+  onFtoModeChange,
   initialAlgorithm,
   onAlgorithmChange,
   onGenerateGif,
@@ -132,8 +137,8 @@ export function GifExportModal({
   }, [open, generating, onClose]);
 
   const parsed = useMemo(
-    () => parseAlgorithm(puzzleType, draft),
-    [puzzleType, draft],
+    () => parseAlgorithm(puzzleType, draft, ftoMode),
+    [puzzleType, draft, ftoMode],
   );
 
   const sampleAlg = SAMPLE_ALGORITHMS[puzzleType] ?? "R U R' U'";
@@ -178,6 +183,7 @@ export function GifExportModal({
         betweenMoveMs: speed.betweenMs,
         background: effectiveBg,
         startFromSolved,
+        ftoMode: puzzleType === 'fto' ? ftoMode : undefined,
         onProgress: (p) => setProgress(p),
       });
 
@@ -271,12 +277,26 @@ export function GifExportModal({
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {/* Live Camera & Palette Summary */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#111317] border border-white/10 px-3 py-2 text-[11px] text-neutral-300">
-            <span className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5 flex-wrap">
               <Camera className="w-3.5 h-3.5 text-neutral-400" />
               {isZh ? '目前視角' : 'Live angle'}:{' '}
               <span className="font-mono text-neutral-100 tabular-nums">
                 X {cameraAngles.x}° / Y {cameraAngles.y}° / Z {cameraAngles.z}°
               </span>
+              {puzzleType === 'fto' && (
+                <>
+                  <span className="text-neutral-600">·</span>
+                  <span className="text-neutral-200 font-medium">
+                    {ftoMode === 'face'
+                      ? isZh
+                        ? '面向面'
+                        : 'Face mode'
+                      : isZh
+                        ? '面向角'
+                        : 'Corner mode'}
+                  </span>
+                </>
+              )}
             </span>
             <span className="text-neutral-400">
               {startFromSolved
@@ -288,6 +308,37 @@ export function GifExportModal({
                   : 'Using current sticker colors'}
             </span>
           </div>
+
+          {/* FTO Orientation Mode Selector */}
+          {puzzleType === 'fto' && (
+            <div className="rounded-lg bg-[#111317] border border-white/10 p-2.5 space-y-1.5">
+              <span className="text-[11px] font-medium text-neutral-400 block">
+                {isZh ? 'FTO 轉動基準' : 'FTO Orientation'}
+              </span>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    ['corner', isZh ? '面向角' : 'Corner'],
+                    ['face', isZh ? '面向面' : 'Face'],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    disabled={generating}
+                    onClick={() => onFtoModeChange(mode)}
+                    className={`py-1.5 rounded text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                      ftoMode === mode
+                        ? 'bg-neutral-100 text-neutral-950'
+                        : 'bg-[#181b21] text-neutral-300 hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Algorithm Input */}
           <div className="space-y-1.5">
